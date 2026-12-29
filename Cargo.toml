@@ -26,3 +26,24 @@ md5 = "0.7"
 
 [features]
 default = []
+
+
+[lints.clippy]
+pedantic = { level = "warn", priority = -1 }
+# A codec narrows, wraps and changes sign on purpose, thousands of times, at
+# widths its specification gives; the tests compare the results bit for bit.
+cast_possible_truncation = "allow"
+cast_possible_wrap = "allow"
+cast_precision_loss = "allow"
+cast_sign_loss = "allow"
+# The names, the tables and the length of a process are the specification's,
+# and are checked against it by eye.
+many_single_char_names = "allow"
+similar_names = "allow"
+too_many_lines = "allow"
+unreadable_literal = "allow"
+# The small steps of the inner loops are to be compiled into each of their
+# callers, which are built once for every instruction set.
+inline_always = "allow"
+# A closure is shorter to read than the full path of the method it calls.
+redundant_closure_for_method_calls = "allow"

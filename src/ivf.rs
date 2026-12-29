@@ -10,7 +10,7 @@ use crate::error::{Result, bitstream};
 /// The file header.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct IvfHeader {
-    /// The codec's FourCC, `VP80` for VP8.
+    /// The codec's `FourCC`, `VP80` for VP8.
     pub fourcc: [u8; 4],
     /// Frame width.
     pub width: u16,
@@ -41,6 +41,10 @@ pub struct IvfReader<R: Read> {
 
 impl<R: Read> IvfReader<R> {
     /// Reads the file header.
+    ///
+    /// # Errors
+    /// [`Error::Bitstream`](crate::Error::Bitstream) if the header cannot be
+    /// read whole or is not that of an IVF file.
     pub fn new(mut inner: R) -> Result<Self> {
         let mut h = [0u8; 32];
         inner
@@ -75,6 +79,10 @@ impl<R: Read> IvfReader<R> {
     }
 
     /// The next frame, or `None` at the end of the stream.
+    ///
+    /// # Errors
+    /// [`Error::Bitstream`](crate::Error::Bitstream) if the stream ends inside
+    /// a frame; [`Error::Io`](crate::Error::Io) if the reader fails.
     pub fn next_frame(&mut self) -> Result<Option<IvfFrame>> {
         let mut h = [0u8; 12];
         let mut got = 0;
@@ -110,6 +118,9 @@ pub struct IvfWriter<W: Write> {
 impl<W: Write> IvfWriter<W> {
     /// Writes the file header for a VP8 stream of `width` x `height` at
     /// `rate / scale` frames per second, declaring `frame_count` frames.
+    ///
+    /// # Errors
+    /// [`Error::Io`](crate::Error::Io) if the writer fails.
     pub fn new(
         mut inner: W,
         width: u16,
@@ -132,6 +143,10 @@ impl<W: Write> IvfWriter<W> {
     }
 
     /// Writes one compressed frame.
+    ///
+    /// # Errors
+    /// [`Error::Bitstream`](crate::Error::Bitstream) if `data` is 4 GiB or
+    /// longer; [`Error::Io`](crate::Error::Io) if the writer fails.
     pub fn write_frame(&mut self, timestamp: u64, data: &[u8]) -> Result<()> {
         let size = u32::try_from(data.len()).map_err(|_| bitstream("frame larger than 4 GiB"))?;
         self.inner.write_all(&size.to_le_bytes())?;

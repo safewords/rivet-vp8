@@ -16,12 +16,14 @@ pub struct Plane {
 
 impl Plane {
     /// The plane's size in bytes.
+    #[must_use]
     pub fn len(&self) -> usize {
         self.width as usize * self.height as usize
     }
 
     /// Whether the plane has no samples (never, for a frame this crate
     /// makes).
+    #[must_use]
     pub fn is_empty(&self) -> bool {
         self.len() == 0
     }
@@ -49,8 +51,12 @@ pub struct Frame {
 }
 
 impl Frame {
-    /// A frame of the given size, mid-grey (128 in every plane). Fails for a
-    /// zero dimension or one above 16383, the largest VP8 can code.
+    /// A frame of the given size, mid-grey (128 in every plane). 16383 is
+    /// the largest dimension VP8 can code.
+    ///
+    /// # Errors
+    /// [`Error::Config`](crate::Error::Config) for a zero dimension or one
+    /// above 16383.
     pub fn new(width: u32, height: u32) -> Result<Frame> {
         check_size(width, height)?;
         let planes = layout(width, height);
@@ -65,6 +71,10 @@ impl Frame {
 
     /// A frame from three planes, each tightly packed: `y` is `width *
     /// height` bytes, `u` and `v` `((width + 1) / 2) * ((height + 1) / 2)`.
+    ///
+    /// # Errors
+    /// [`Error::Config`](crate::Error::Config) for a zero dimension or one
+    /// above 16383, or if a plane is not of the length given above.
     pub fn from_planes(width: u32, height: u32, y: &[u8], u: &[u8], v: &[u8]) -> Result<Frame> {
         check_size(width, height)?;
         let planes = layout(width, height);
@@ -95,6 +105,10 @@ impl Frame {
 
     /// A frame from a packed I420 buffer (Y, U, V back to back, as
     /// [`Self::packed`] returns and `.yuv` files hold).
+    ///
+    /// # Errors
+    /// [`Error::Config`](crate::Error::Config) for a zero dimension or one
+    /// above 16383, or if `data` is not as long as the three planes together.
     pub fn from_packed(width: u32, height: u32, data: Vec<u8>) -> Result<Frame> {
         check_size(width, height)?;
         let planes = layout(width, height);
@@ -114,6 +128,7 @@ impl Frame {
     }
 
     /// The samples of plane `i` (0 Y, 1 U, 2 V).
+    #[must_use]
     pub fn plane(&self, i: usize) -> &[u8] {
         let p = &self.planes[i];
         &self.data[p.offset..p.offset + p.len()]
@@ -126,11 +141,13 @@ impl Frame {
     }
 
     /// The planes concatenated: Y then U then V — a packed I420 frame.
+    #[must_use]
     pub fn packed(&self) -> &[u8] {
         &self.data
     }
 
     /// The packed planes, taking the buffer.
+    #[must_use]
     pub fn into_packed(self) -> Vec<u8> {
         self.data
     }

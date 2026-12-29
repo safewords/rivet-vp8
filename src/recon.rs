@@ -16,7 +16,7 @@ use crate::decoder::{FrameBuf, MbInfo, PlaneBuf};
 use crate::dsp::{EdgeLimits, dsp};
 use crate::loopfilter::Params;
 use crate::predict::{Edge, predict_block, predict_subblock};
-use crate::tables::*;
+use crate::tables::B_PRED;
 use crate::transform::add_residue;
 use std::marker::PhantomData;
 
@@ -255,7 +255,7 @@ impl MbWork {
     /// above, the `n` to the left, the one above-left.
     fn whole_edge(buf: &[u8], s: usize, n: usize) -> ([u8; 16], [u8; 16], u8) {
         let mut above = [0u8; 16];
-        above[..n].copy_from_slice(&buf[1..1 + n]);
+        above[..n].copy_from_slice(&buf[1..=n]);
         let mut left = [0u8; 16];
         for (r, l) in left[..n].iter_mut().enumerate() {
             *l = buf[(r + 1) * s];
@@ -363,7 +363,7 @@ impl MbWork {
     }
 
     /// Adds the residue of the 25 blocks (Y 0-15, U 16-19, V 20-23) whose
-    /// `nonzero` flag is set; Y blocks for `y_too` only (B_PRED adds each
+    /// `nonzero` flag is set; Y blocks for `y_too` only (`B_PRED` adds each
     /// as it goes).
     pub(crate) fn add_residues(
         &mut self,

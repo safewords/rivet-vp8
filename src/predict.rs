@@ -2,7 +2,10 @@
 //! interpolation (section 18).
 
 use crate::dsp::{SUBPEL_READ, dsp};
-use crate::tables::*;
+use crate::tables::{
+    B_DC_PRED, B_HD_PRED, B_HE_PRED, B_LD_PRED, B_RD_PRED, B_TM_PRED, B_VE_PRED, B_VL_PRED,
+    B_VR_PRED, DC_PRED, H_PRED, V_PRED,
+};
 
 /// The edge of an intra-predicted block: the row above (`above[..n]`, and
 /// for subblocks the four pixels above and to the right after it), the
@@ -13,13 +16,13 @@ pub(crate) struct Edge<'a> {
     pub left: &'a [u8],
     pub top_left: u8,
     /// Whether the row above / column to the left lie inside the frame —
-    /// DC_PRED averages only real pixels (section 12.2).
+    /// `DC_PRED` averages only real pixels (section 12.2).
     pub have_above: bool,
     pub have_left: bool,
 }
 
 /// Predicts an `n`x`n` block (16 for luma, 8 for chroma) with one of the
-/// whole-block modes DC_PRED, V_PRED, H_PRED, TM_PRED (sections 12.2-12.3).
+/// whole-block modes `DC_PRED`, `V_PRED`, `H_PRED`, `TM_PRED` (sections 12.2-12.3).
 pub(crate) fn predict_block(
     dst: &mut [u8],
     off: usize,
@@ -31,8 +34,8 @@ pub(crate) fn predict_block(
     match mode {
         DC_PRED => {
             let shift = n.trailing_zeros();
-            let sa: u32 = e.above[..n].iter().map(|&p| p as u32).sum();
-            let sl: u32 = e.left[..n].iter().map(|&p| p as u32).sum();
+            let sa: u32 = e.above[..n].iter().map(|&p| u32::from(p)).sum();
+            let sl: u32 = e.left[..n].iter().map(|&p| u32::from(p)).sum();
             let v = match (e.have_above, e.have_left) {
                 (true, true) => (sa + sl + (1 << shift)) >> (shift + 1),
                 (true, false) => (sa + (1 << (shift - 1))) >> shift,
@@ -56,9 +59,9 @@ pub(crate) fn predict_block(
         _ => {
             // TM_PRED: X[r][c] = clamp(L[r] + A[c] - P).
             for r in 0..n {
-                let d = e.left[r] as i32 - e.top_left as i32;
+                let d = i32::from(e.left[r]) - i32::from(e.top_left);
                 for c in 0..n {
-                    dst[off + r * stride + c] = (d + e.above[c] as i32).clamp(0, 255) as u8;
+                    dst[off + r * stride + c] = (d + i32::from(e.above[c])).clamp(0, 255) as u8;
                 }
             }
         }
@@ -67,12 +70,12 @@ pub(crate) fn predict_block(
 
 #[inline]
 fn avg2(x: u8, y: u8) -> u8 {
-    ((x as u32 + y as u32 + 1) >> 1) as u8
+    ((u32::from(x) + u32::from(y) + 1) >> 1) as u8
 }
 
 #[inline]
 fn avg3(x: u8, y: u8, z: u8) -> u8 {
-    ((x as u32 + 2 * y as u32 + z as u32 + 2) >> 2) as u8
+    ((u32::from(x) + 2 * u32::from(y) + u32::from(z) + 2) >> 2) as u8
 }
 
 /// Predicts one 4x4 luma subblock with a subblock mode (section 12.3).
@@ -91,13 +94,13 @@ pub(crate) fn predict_subblock(dst: &mut [u8], off: usize, stride: usize, mode: 
     let mut b = [[0u8; 4]; 4];
     match mode {
         B_DC_PRED => {
-            let s: u32 = a[..4].iter().chain(&l[..4]).map(|&v| v as u32).sum();
+            let s: u32 = a[..4].iter().chain(&l[..4]).map(|&v| u32::from(v)).sum();
             b = [[((s + 4) >> 3) as u8; 4]; 4];
         }
         B_TM_PRED => {
             for (r, row) in b.iter_mut().enumerate() {
                 for (c, v) in row.iter_mut().enumerate() {
-                    *v = (l[r] as i32 + a[c] as i32 - p as i32).clamp(0, 255) as u8;
+                    *v = (i32::from(l[r]) + i32::from(a[c]) - i32::from(p)).clamp(0, 255) as u8;
                 }
             }
         }
@@ -105,7 +108,7 @@ pub(crate) fn predict_subblock(dst: &mut [u8], off: usize, stride: usize, mode: 
             // Each column is the smoothed pixel above it (A[-1] is P).
             for c in 0..4 {
                 let v = s3(5 + c);
-                for row in b.iter_mut() {
+                for row in &mut b {
                     row[c] = v;
                 }
             }
@@ -247,6 +250,9 @@ pub(crate) fn predict_inter(
     mvy: i32,
     filters: &'static [[i32; 6]; 8],
 ) {
+    /// Row stride of the copied window.
+    const WS: usize = SUBPEL_READ;
+
     assert!(matches!(w, 4 | 8 | 16) && h <= 16 && h > 0);
     assert!(off + (h - 1) * stride + w <= dst.len());
     let ix = x + (mvx >> 3);
@@ -278,7 +284,7 @@ pub(crate) fn predict_inter(
                     fx,
                     fy,
                     filters,
-                )
+                );
             };
             return;
         }
@@ -286,7 +292,6 @@ pub(crate) fn predict_inter(
     // Near the plane's edges (or at its end): a copy of the window, reads
     // outside the plane taking the nearest edge pixel — the buffer
     // extension of RFC 6386 section 5, carried to any distance.
-    const WS: usize = SUBPEL_READ;
     let mut win = [0u8; WS * (16 + 5)];
     let maxx = src.width as i32 - 1;
     let maxy = src.height as i32 - 1;
@@ -322,13 +327,14 @@ pub(crate) fn predict_inter(
             fx,
             fy,
             filters,
-        )
+        );
     };
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::tables::{B_HU_PRED, BILINEAR_FILTERS, SIXTAP_FILTERS, TM_PRED};
 
     fn edge<'a>(above: &'a [u8], left: &'a [u8], p: u8) -> Edge<'a> {
         Edge {
@@ -352,11 +358,11 @@ mod tests {
         predict_block(&mut buf, 0, 16, 16, TM_PRED, &edge(&above, &left, 50));
         assert_eq!(
             buf[3 * 16 + 4],
-            (left[3] as i32 + above[4] as i32 - 50).clamp(0, 255) as u8
+            (i32::from(left[3]) + i32::from(above[4]) - 50).clamp(0, 255) as u8
         );
         predict_block(&mut buf, 0, 16, 16, DC_PRED, &edge(&above, &left, 50));
-        let s: u32 = above.iter().chain(&left).map(|&v| v as u32).sum();
-        assert!(buf.iter().all(|&v| v as u32 == (s + 16) >> 5));
+        let s: u32 = above.iter().chain(&left).map(|&v| u32::from(v)).sum();
+        assert!(buf.iter().all(|&v| u32::from(v) == (s + 16) >> 5));
         // Top-left macroblock: no neighbours, 128.
         let e = Edge {
             above: &above,

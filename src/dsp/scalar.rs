@@ -14,7 +14,7 @@ fn c8(v: i32) -> i32 {
 /// Pixel to signed (`u2s`).
 #[inline]
 fn s(v: u8) -> i32 {
-    v as i32 - 128
+    i32::from(v) - 128
 }
 
 /// Signed back to pixel, saturating (`s2u`).
@@ -61,16 +61,16 @@ fn common_adjust(x: &mut [u8; 8], use_outer_taps: bool) -> i32 {
 }
 
 #[inline]
-fn edge_ok(x: &[u8; 8], limit: i32) -> bool {
-    let d = |a: usize, b: usize| (x[a] as i32 - x[b] as i32).abs();
+fn edge_ok(x: [u8; 8], limit: i32) -> bool {
+    let d = |a: usize, b: usize| (i32::from(x[a]) - i32::from(x[b])).abs();
     d(P0, Q0) * 2 + d(P1, Q1) / 2 <= limit
 }
 
 /// Section 15.3's `filter_yes`: the edge test plus every interior
 /// difference within `interior`.
 #[inline]
-fn filter_yes(x: &[u8; 8], e: i32, i: i32) -> bool {
-    let d = |a: usize, b: usize| (x[a] as i32 - x[b] as i32).abs();
+fn filter_yes(x: [u8; 8], e: i32, i: i32) -> bool {
+    let d = |a: usize, b: usize| (i32::from(x[a]) - i32::from(x[b])).abs();
     edge_ok(x, e)
         && d(P3, P2) <= i
         && d(P2, P1) <= i
@@ -81,23 +81,27 @@ fn filter_yes(x: &[u8; 8], e: i32, i: i32) -> bool {
 }
 
 #[inline]
-fn hev(x: &[u8; 8], t: i32) -> bool {
-    let d = |a: usize, b: usize| (x[a] as i32 - x[b] as i32).abs();
+fn hev(x: [u8; 8], t: i32) -> bool {
+    let d = |a: usize, b: usize| (i32::from(x[a]) - i32::from(x[b])).abs();
     d(P1, P0) > t || d(Q1, Q0) > t
 }
 
 /// Filters one segment `x` (p3 to q3) of an edge of the given kind.
 pub(crate) fn filter_segment(kind: EdgeKind, x: &mut [u8; 8], lim: EdgeLimits) {
-    let (e, i, t) = (lim.edge as i32, lim.interior as i32, lim.hev as i32);
+    let (e, i, t) = (
+        i32::from(lim.edge),
+        i32::from(lim.interior),
+        i32::from(lim.hev),
+    );
     match kind {
         EdgeKind::Simple => {
-            if edge_ok(x, e) {
+            if edge_ok(*x, e) {
                 common_adjust(x, true);
             }
         }
         EdgeKind::Sub => {
-            if filter_yes(x, e, i) {
-                let hv = hev(x, t);
+            if filter_yes(*x, e, i) {
+                let hv = hev(*x, t);
                 let p1 = s(x[P1]);
                 let q1 = s(x[Q1]);
                 let a = (common_adjust(x, hv) + 1) >> 1;
@@ -108,10 +112,10 @@ pub(crate) fn filter_segment(kind: EdgeKind, x: &mut [u8; 8], lim: EdgeLimits) {
             }
         }
         EdgeKind::Mb => {
-            if !filter_yes(x, e, i) {
+            if !filter_yes(*x, e, i) {
                 return;
             }
-            if hev(x, t) {
+            if hev(*x, t) {
                 common_adjust(x, true);
                 return;
             }
@@ -254,14 +258,16 @@ pub(crate) unsafe fn subpel(
             let row = &win[r * MAXW..];
             for c in 0..w {
                 let t = &row[c..c + 6];
-                let s: i32 = (0..6).map(|i| t[i] as i32 * hf[i]).sum();
+                let s: i32 = (0..6).map(|i| i32::from(t[i]) * hf[i]).sum();
                 mid[r * 16 + c] = ((s + 64) >> 7).clamp(0, 255) as u8;
             }
         }
         let vf = &filters[fy];
         for r in 0..h {
             for c in 0..w {
-                let s: i32 = (0..6).map(|i| mid[(r + i) * 16 + c] as i32 * vf[i]).sum();
+                let s: i32 = (0..6)
+                    .map(|i| i32::from(mid[(r + i) * 16 + c]) * vf[i])
+                    .sum();
                 out[r * 16 + c] = ((s + 64) >> 7).clamp(0, 255) as u8;
             }
         }
@@ -301,10 +307,10 @@ pub(crate) fn inverse_dct(input: &[i16; 16]) -> [i16; 16] {
     // Vertical pass: one column at a time.
     for i in 0..4 {
         let (i0, i4, i8, i12) = (
-            input[i] as i32,
-            input[4 + i] as i32,
-            input[8 + i] as i32,
-            input[12 + i] as i32,
+            i32::from(input[i]),
+            i32::from(input[4 + i]),
+            i32::from(input[8 + i]),
+            i32::from(input[12 + i]),
         );
         let a1 = i0 + i8;
         let b1 = i0 - i8;
@@ -319,7 +325,12 @@ pub(crate) fn inverse_dct(input: &[i16; 16]) -> [i16; 16] {
     // Horizontal pass with the final rounding.
     for r in 0..4 {
         let row = &tmp[r * 4..r * 4 + 4];
-        let (i0, i1, i2, i3) = (row[0] as i32, row[1] as i32, row[2] as i32, row[3] as i32);
+        let (i0, i1, i2, i3) = (
+            i32::from(row[0]),
+            i32::from(row[1]),
+            i32::from(row[2]),
+            i32::from(row[3]),
+        );
         let a1 = i0 + i2;
         let b1 = i0 - i2;
         let c1 = mul_sin(i1) - mul_cos(i3);
@@ -340,7 +351,7 @@ pub(crate) unsafe fn idct_add(coeffs: &[i16; 16], dst: *mut u8, stride: usize) {
         // SAFETY: the caller guarantees 4 bytes on each of 4 rows.
         let row = unsafe { std::slice::from_raw_parts_mut(dst.add(r * stride), 4) };
         for (c, p) in row.iter_mut().enumerate() {
-            *p = (*p as i32 + res[r * 4 + c] as i32).clamp(0, 255) as u8;
+            *p = (i32::from(*p) + i32::from(res[r * 4 + c])).clamp(0, 255) as u8;
         }
     }
 }
@@ -370,7 +381,7 @@ pub(crate) unsafe fn sad(
         s += ra
             .iter()
             .zip(rb)
-            .map(|(&x, &y)| (x as i32 - y as i32).unsigned_abs())
+            .map(|(&x, &y)| (i32::from(x) - i32::from(y)).unsigned_abs())
             .sum::<u32>();
     }
     s
@@ -398,7 +409,7 @@ pub(crate) unsafe fn sse(
         s += ra
             .iter()
             .zip(rb)
-            .map(|(&x, &y)| ((x as i32 - y as i32) * (x as i32 - y as i32)) as u64)
+            .map(|(&x, &y)| ((i32::from(x) - i32::from(y)) * (i32::from(x) - i32::from(y))) as u64)
             .sum::<u64>();
     }
     s
@@ -423,7 +434,7 @@ pub(crate) fn fdct(input: &[i16; 16]) -> [i16; 16] {
     for y in 0..4 {
         for v in 0..4 {
             let s: i32 = (0..4)
-                .map(|x| input[y * 4 + x] as i32 * FDCT_BASIS[v][x])
+                .map(|x| i32::from(input[y * 4 + x]) * FDCT_BASIS[v][x])
                 .sum();
             t[y * 4 + v] = (s + (1 << 7)) >> 8;
         }
@@ -442,11 +453,11 @@ pub(crate) fn fdct(input: &[i16; 16]) -> [i16; 16] {
 pub(crate) fn quant(c: &[i16; 16], q: &QuantParams, skip_dc: bool) -> ([i16; 16], [i16; 16]) {
     let mut lv = [0i16; 16];
     let mut deq = [0i16; 16];
-    for i in (skip_dc as usize)..16 {
-        let k = (i > 0) as usize;
-        let v = c[i] as i32;
+    for i in usize::from(skip_dc)..16 {
+        let k = usize::from(i > 0);
+        let v = i32::from(c[i]);
         let n = (v.abs() + q.round[k]) as u64;
-        let l = (((n * q.recip[k] as u64) >> 32) as i32).min(2048);
+        let l = (((n * u64::from(q.recip[k])) >> 32) as i32).min(2048);
         let l = if v < 0 { -l } else { l };
         lv[i] = l as i16;
         deq[i] = (l * q.step[k]) as i16;

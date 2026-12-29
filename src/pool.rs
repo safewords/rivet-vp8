@@ -188,9 +188,10 @@ impl Drop for PanicGuard<'_> {
 pub(crate) fn wait(counter: &AtomicUsize, target: usize, poisoned: &AtomicBool) {
     let mut spins = 0u32;
     while counter.load(Ordering::Acquire) < target {
-        if poisoned.load(Ordering::Relaxed) {
-            panic!("another thread working on this frame panicked");
-        }
+        assert!(
+            !poisoned.load(Ordering::Relaxed),
+            "another thread working on this frame panicked"
+        );
         if spins < 200 {
             std::hint::spin_loop();
             spins += 1;
@@ -222,10 +223,8 @@ mod tests {
         let first = AtomicUsize::new(0);
         let r = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
             pool.run(&|| {
-                if first.fetch_add(1, Ordering::Relaxed) == 1 {
-                    panic!("boom");
-                }
-            })
+                assert!(first.fetch_add(1, Ordering::Relaxed) != 1, "boom");
+            });
         }));
         assert!(r.is_err());
         let n = AtomicUsize::new(0);

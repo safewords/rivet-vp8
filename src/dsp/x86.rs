@@ -9,7 +9,16 @@
 //! The subpixel filters use `pmaddubsw` on (pixel, tap) pairs ordered so no
 //! pair overflows 16 bits, and `pmulhrsw` by 256 for `(x + 64) >> 7`.
 
+#![allow(
+    clippy::cast_ptr_alignment,
+    reason = "every pointer cast here to a wider type goes to an unaligned load, store or gather"
+)]
+
 use super::{Dsp, EdgeLimits, QuantParams, scalar};
+#[allow(
+    clippy::wildcard_imports,
+    reason = "the intrinsics carry the instruction set's own names; a list would repeat every one the kernels use"
+)]
 use std::arch::x86_64::*;
 
 /// The SSE4.1 set, if the CPU has SSE4.1.
@@ -226,11 +235,11 @@ unsafe fn load_pair(a: *const u8, b: *const u8) -> __m128i {
     // SAFETY: the caller guarantees both 8-byte reads.
     unsafe {
         if b == a.wrapping_add(8) {
-            _mm_loadu_si128(a as *const __m128i)
+            _mm_loadu_si128(a.cast::<__m128i>())
         } else {
             _mm_unpacklo_epi64(
-                _mm_loadl_epi64(a as *const __m128i),
-                _mm_loadl_epi64(b as *const __m128i),
+                _mm_loadl_epi64(a.cast::<__m128i>()),
+                _mm_loadl_epi64(b.cast::<__m128i>()),
             )
         }
     }
@@ -245,8 +254,8 @@ unsafe fn load_pair(a: *const u8, b: *const u8) -> __m128i {
 unsafe fn store_pair(a: *mut u8, b: *mut u8, v: __m128i) {
     // SAFETY: the caller guarantees both 8-byte writes.
     unsafe {
-        _mm_storel_epi64(a as *mut __m128i, v);
-        _mm_storel_epi64(b as *mut __m128i, _mm_unpackhi_epi64(v, v));
+        _mm_storel_epi64(a.cast::<__m128i>(), v);
+        _mm_storel_epi64(b.cast::<__m128i>(), _mm_unpackhi_epi64(v, v));
     }
 }
 
@@ -288,7 +297,7 @@ unsafe fn store_h(a: *mut u8, b: *mut u8, stride: usize, s: &Seg, n: isize) {
                 a.wrapping_offset(off),
                 b.wrapping_offset(off),
                 rows[(k + 3) as usize],
-            )
+            );
         };
     }
 }
@@ -396,7 +405,7 @@ unsafe fn store_v(a: *mut u8, b: *mut u8, stride: usize, s: &Seg) {
                 _mm_unpackhi_epi64(v, v)
             };
             // SAFETY: p3..q3 of every line are valid by contract.
-            unsafe { _mm_storel_epi64(p.wrapping_sub(4) as *mut __m128i, x) };
+            unsafe { _mm_storel_epi64(p.wrapping_sub(4).cast::<__m128i>(), x) };
         }
     }
 }
@@ -483,7 +492,8 @@ unsafe fn lf_simple_v(a: *mut u8, b: *mut u8, stride: usize, lim: EdgeLimits) {
 /// negative, so a sum that saturates high only grows.
 #[inline]
 fn tap_pairs(t: &[i32; 6]) -> [i16; 3] {
-    let pair = |lo: i32, hi: i32| ((hi as i8 as u8 as u16) << 8 | lo as i8 as u8 as u16) as i16;
+    let pair =
+        |lo: i32, hi: i32| (u16::from(hi as i8 as u8) << 8 | u16::from(lo as i8 as u8)) as i16;
     [pair(t[2], t[1]), pair(t[3], t[4]), pair(t[0], t[5])]
 }
 
@@ -517,9 +527,9 @@ unsafe fn store_w(p: *mut u8, v: __m128i, w: usize) {
     // SAFETY: the caller guarantees `w` writable bytes.
     unsafe {
         match w {
-            16 => _mm_storeu_si128(p as *mut __m128i, v),
-            8 => _mm_storel_epi64(p as *mut __m128i, v),
-            _ => (p as *mut i32).write_unaligned(_mm_cvtsi128_si32(v)),
+            16 => _mm_storeu_si128(p.cast::<__m128i>(), v),
+            8 => _mm_storel_epi64(p.cast::<__m128i>(), v),
+            _ => p.cast::<i32>().write_unaligned(_mm_cvtsi128_si32(v)),
         }
     }
 }
@@ -546,9 +556,9 @@ unsafe fn hpass_sse41(
         let p = src.wrapping_add(r * sstride);
         // SAFETY: the caller guarantees the reads and writes.
         unsafe {
-            let lo = _mm_loadu_si128(p as *const __m128i);
+            let lo = _mm_loadu_si128(p.cast::<__m128i>());
             if w == 16 {
-                let hi = _mm_loadu_si128(p.add(16) as *const __m128i);
+                let hi = _mm_loadu_si128(p.add(16).cast::<__m128i>());
                 let s = [
                     lo,
                     _mm_alignr_epi8::<1>(hi, lo),
@@ -558,7 +568,7 @@ unsafe fn hpass_sse41(
                     _mm_alignr_epi8::<5>(hi, lo),
                 ];
                 let v = _mm_packus_epi16(taps_lo(&s, &k), taps_hi(&s, &k));
-                _mm_storeu_si128(dst.add(r * dstride) as *mut __m128i, v);
+                _mm_storeu_si128(dst.add(r * dstride).cast::<__m128i>(), v);
             } else {
                 let s = [
                     lo,
@@ -596,7 +606,7 @@ unsafe fn vpass_sse41(
     // SAFETY (for every load below): row i of the source is readable for
     // `w` (or 8) bytes by the caller's guarantee, i < rows + 5.
     let load = |i: usize| unsafe {
-        let p = src.add(i * sstride) as *const __m128i;
+        let p = src.add(i * sstride).cast::<__m128i>();
         if w == 16 {
             _mm_loadu_si128(p)
         } else {
@@ -713,8 +723,8 @@ unsafe fn hpass16_avx2(
         unsafe {
             let ld = |q: *const u8| {
                 _mm256_inserti128_si256::<1>(
-                    _mm256_castsi128_si256(_mm_loadu_si128(q as *const __m128i)),
-                    _mm_loadu_si128(q.add(sstride) as *const __m128i),
+                    _mm256_castsi128_si256(_mm_loadu_si128(q.cast::<__m128i>())),
+                    _mm_loadu_si128(q.add(sstride).cast::<__m128i>()),
                 )
             };
             let lo = ld(p);
@@ -729,9 +739,9 @@ unsafe fn hpass16_avx2(
             ];
             let v = taps_avx2(&s, &k);
             let d = dst.add(r * dstride);
-            _mm_storeu_si128(d as *mut __m128i, _mm256_castsi256_si128(v));
+            _mm_storeu_si128(d.cast::<__m128i>(), _mm256_castsi256_si128(v));
             _mm_storeu_si128(
-                d.add(dstride) as *mut __m128i,
+                d.add(dstride).cast::<__m128i>(),
                 _mm256_extracti128_si256::<1>(v),
             );
         }
@@ -748,7 +758,7 @@ unsafe fn hpass16_avx2(
                 16,
                 rows - r,
                 taps,
-            )
+            );
         };
     }
 }
@@ -772,8 +782,8 @@ unsafe fn vpass16_avx2(
     let ld = |i: usize| unsafe {
         let p = src.add(i * sstride);
         _mm256_inserti128_si256::<1>(
-            _mm256_castsi128_si256(_mm_loadu_si128(p as *const __m128i)),
-            _mm_loadu_si128(p.add(sstride) as *const __m128i),
+            _mm256_castsi128_si256(_mm_loadu_si128(p.cast::<__m128i>())),
+            _mm_loadu_si128(p.add(sstride).cast::<__m128i>()),
         )
     };
     let mut r = 0;
@@ -783,9 +793,9 @@ unsafe fn vpass16_avx2(
         // SAFETY: destination rows r, r + 1 are writable for 16 bytes.
         unsafe {
             let d = dst.add(r * dstride);
-            _mm_storeu_si128(d as *mut __m128i, _mm256_castsi256_si128(v));
+            _mm_storeu_si128(d.cast::<__m128i>(), _mm256_castsi256_si128(v));
             _mm_storeu_si128(
-                d.add(dstride) as *mut __m128i,
+                d.add(dstride).cast::<__m128i>(),
                 _mm256_extracti128_si256::<1>(v),
             );
         }
@@ -802,7 +812,7 @@ unsafe fn vpass16_avx2(
                 16,
                 rows - r,
                 taps,
-            )
+            );
         };
     }
 }
@@ -860,7 +870,7 @@ unsafe fn idct_add_sse41(coeffs: &[i16; 16], dst: *mut u8, stride: usize) {
     const COS: i32 = scalar::COS_PI8_SQRT2_MINUS1;
     // SAFETY: `coeffs` is 32 bytes.
     let (r01, r23) = unsafe {
-        let p = coeffs.as_ptr() as *const __m128i;
+        let p = coeffs.as_ptr().cast::<__m128i>();
         (_mm_loadu_si128(p), _mm_loadu_si128(p.add(1)))
     };
     // Vertical pass on rows as vectors (columns in lanes), 16-bit wrapping
@@ -926,7 +936,7 @@ unsafe fn idct_add_sse41(coeffs: &[i16; 16], dst: *mut u8, stride: usize) {
                 2 => _mm_srli_si128::<8>(v),
                 _ => _mm_srli_si128::<12>(v),
             });
-            (dst.add(r * stride) as *mut i32).write_unaligned(word);
+            dst.add(r * stride).cast::<i32>().write_unaligned(word);
         }
     }
 }
@@ -952,16 +962,16 @@ unsafe fn sad_sse41(
             let (pa, pb) = (a.add(r * astride), b.add(r * bstride));
             match w {
                 16 => (
-                    _mm_loadu_si128(pa as *const __m128i),
-                    _mm_loadu_si128(pb as *const __m128i),
+                    _mm_loadu_si128(pa.cast::<__m128i>()),
+                    _mm_loadu_si128(pb.cast::<__m128i>()),
                 ),
                 8 => (
-                    _mm_loadl_epi64(pa as *const __m128i),
-                    _mm_loadl_epi64(pb as *const __m128i),
+                    _mm_loadl_epi64(pa.cast::<__m128i>()),
+                    _mm_loadl_epi64(pb.cast::<__m128i>()),
                 ),
                 4 => (
-                    _mm_cvtsi32_si128((pa as *const i32).read_unaligned()),
-                    _mm_cvtsi32_si128((pb as *const i32).read_unaligned()),
+                    _mm_cvtsi32_si128(pa.cast::<i32>().read_unaligned()),
+                    _mm_cvtsi32_si128(pb.cast::<i32>().read_unaligned()),
                 ),
                 _ => return scalar::sad(a, astride, b, bstride, w, h),
             }
@@ -992,8 +1002,8 @@ unsafe fn sad_avx2(
         unsafe {
             let ld = |p: *const u8, s: usize| {
                 _mm256_inserti128_si256::<1>(
-                    _mm256_castsi128_si256(_mm_loadu_si128(p as *const __m128i)),
-                    _mm_loadu_si128(p.add(s) as *const __m128i),
+                    _mm256_castsi128_si256(_mm_loadu_si128(p.cast::<__m128i>())),
+                    _mm_loadu_si128(p.add(s).cast::<__m128i>()),
                 )
             };
             let x = ld(a.add(r * astride), astride);
@@ -1030,20 +1040,20 @@ unsafe fn sse_sse41(
             let (pa, pb) = (a.add(r * astride), b.add(r * bstride));
             match w {
                 16 => {
-                    let x = _mm_loadu_si128(pa as *const __m128i);
-                    let y = _mm_loadu_si128(pb as *const __m128i);
+                    let x = _mm_loadu_si128(pa.cast::<__m128i>());
+                    let y = _mm_loadu_si128(pb.cast::<__m128i>());
                     acc = _mm_add_epi32(acc, sq(x, y));
                     acc =
                         _mm_add_epi32(acc, sq(_mm_unpackhi_epi64(x, x), _mm_unpackhi_epi64(y, y)));
                 }
                 8 => {
-                    let x = _mm_loadl_epi64(pa as *const __m128i);
-                    let y = _mm_loadl_epi64(pb as *const __m128i);
+                    let x = _mm_loadl_epi64(pa.cast::<__m128i>());
+                    let y = _mm_loadl_epi64(pb.cast::<__m128i>());
                     acc = _mm_add_epi32(acc, sq(x, y));
                 }
                 4 => {
-                    let x = _mm_cvtsi32_si128((pa as *const i32).read_unaligned());
-                    let y = _mm_cvtsi32_si128((pb as *const i32).read_unaligned());
+                    let x = _mm_cvtsi32_si128(pa.cast::<i32>().read_unaligned());
+                    let y = _mm_cvtsi32_si128(pb.cast::<i32>().read_unaligned());
                     acc = _mm_add_epi32(acc, sq(x, y));
                 }
                 _ => return scalar::sse(a, astride, b, bstride, w, h),
@@ -1053,7 +1063,7 @@ unsafe fn sse_sse41(
     // At most 16 x 16 squares of 255^2 spread over 4 lanes: no overflow.
     let s = _mm_add_epi32(acc, _mm_unpackhi_epi64(acc, acc));
     let s = _mm_add_epi32(s, _mm_srli_si128::<4>(s));
-    _mm_cvtsi128_si32(s) as u32 as u64
+    u64::from(_mm_cvtsi128_si32(s) as u32)
 }
 
 /// # Safety
@@ -1075,8 +1085,8 @@ unsafe fn sse_avx2(
     for r in 0..h {
         // SAFETY: 16 bytes on each row.
         unsafe {
-            let x = _mm256_cvtepu8_epi16(_mm_loadu_si128(a.add(r * astride) as *const __m128i));
-            let y = _mm256_cvtepu8_epi16(_mm_loadu_si128(b.add(r * bstride) as *const __m128i));
+            let x = _mm256_cvtepu8_epi16(_mm_loadu_si128(a.add(r * astride).cast::<__m128i>()));
+            let y = _mm256_cvtepu8_epi16(_mm_loadu_si128(b.add(r * bstride).cast::<__m128i>()));
             let d = _mm256_sub_epi16(x, y);
             acc = _mm256_add_epi32(acc, _mm256_madd_epi16(d, d));
         }
@@ -1087,7 +1097,7 @@ unsafe fn sse_avx2(
     );
     let s = _mm_add_epi32(s, _mm_unpackhi_epi64(s, s));
     let s = _mm_add_epi32(s, _mm_srli_si128::<4>(s));
-    _mm_cvtsi128_si32(s) as u32 as u64
+    u64::from(_mm_cvtsi128_si32(s) as u32)
 }
 
 /// The forward DCT: the scalar arithmetic with `pmaddwd` dot products.
@@ -1111,7 +1121,7 @@ fn fdct_sse41(input: &[i16; 16]) -> [i16; 16] {
     let ks = [k(0), k(1), k(2), k(3)];
     // SAFETY: `input` is 32 bytes.
     let (r01, r23) = unsafe {
-        let p = input.as_ptr() as *const __m128i;
+        let p = input.as_ptr().cast::<__m128i>();
         (_mm_loadu_si128(p), _mm_loadu_si128(p.add(1)))
     };
     // dots(x)[v] = [row a . basis v, row b . basis v] for the two rows in x,
@@ -1174,7 +1184,7 @@ fn fdct_sse41(input: &[i16; 16]) -> [i16; 16] {
     let mut out = [0i16; 16];
     // SAFETY: `out` is 32 bytes.
     unsafe {
-        let p = out.as_mut_ptr() as *mut __m128i;
+        let p = out.as_mut_ptr().cast::<__m128i>();
         _mm_storeu_si128(p, _mm_unpacklo_epi16(lo, hi));
         _mm_storeu_si128(p.add(1), _mm_unpackhi_epi16(lo, hi));
     }
@@ -1193,7 +1203,7 @@ fn fdct_entry_sse41(input: &[i16; 16]) -> [i16; 16] {
 fn quant_sse41(c: &[i16; 16], q: &QuantParams, skip_dc: bool) -> ([i16; 16], [i16; 16]) {
     // SAFETY: `c` is 32 bytes.
     let (c0, c1) = unsafe {
-        let p = c.as_ptr() as *const __m128i;
+        let p = c.as_ptr().cast::<__m128i>();
         (_mm_loadu_si128(p), _mm_loadu_si128(p.add(1)))
     };
     let r_ac = _mm_set1_epi32(q.round[1]);
@@ -1234,8 +1244,8 @@ fn quant_sse41(c: &[i16; 16], q: &QuantParams, skip_dc: bool) -> ([i16; 16], [i1
     // SAFETY: both arrays are 32 bytes.
     unsafe {
         let (pl, pd) = (
-            lv.as_mut_ptr() as *mut __m128i,
-            deq.as_mut_ptr() as *mut __m128i,
+            lv.as_mut_ptr().cast::<__m128i>(),
+            deq.as_mut_ptr().cast::<__m128i>(),
         );
         _mm_storeu_si128(pl, l0);
         _mm_storeu_si128(pl.add(1), l1);

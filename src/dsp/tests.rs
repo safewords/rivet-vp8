@@ -69,7 +69,7 @@ fn fill(rng: &mut Rng, buf: &mut [u8], stride: usize) {
         0 => buf.iter_mut().for_each(|v| *v = rng.byte()),
         1 => {
             // Smooth with a little noise.
-            let base = rng.byte() as i32;
+            let base = i32::from(rng.byte());
             let (dx, dy) = (rng.below(7) as i32 - 3, rng.below(7) as i32 - 3);
             for (i, v) in buf.iter_mut().enumerate() {
                 let (x, y) = ((i % stride) as i32, (i / stride) as i32);
@@ -79,8 +79,9 @@ fn fill(rng: &mut Rng, buf: &mut [u8], stride: usize) {
         }
         2 => {
             // Extremes only.
-            buf.iter_mut()
-                .for_each(|v| *v = if rng.below(2) == 0 { 0 } else { 255 });
+            for v in buf.iter_mut() {
+                *v = if rng.below(2) == 0 { 0 } else { 255 };
+            }
         }
         3 => {
             // A step at a random place, flat either side.
@@ -92,9 +93,10 @@ fn fill(rng: &mut Rng, buf: &mut [u8], stride: usize) {
         }
         4 => {
             // Small differences around a level.
-            let base = rng.byte() as i32;
-            buf.iter_mut()
-                .for_each(|v| *v = (base + rng.below(17) as i32 - 8).clamp(0, 255) as u8);
+            let base = i32::from(rng.byte());
+            for v in buf.iter_mut() {
+                *v = (base + rng.below(17) as i32 - 8).clamp(0, 255) as u8;
+            }
         }
         _ => {
             // Horizontal step.
@@ -166,7 +168,7 @@ fn idct_add_matches_scalar() {
         for iter in 0..20000 {
             let mut c = [0i16; 16];
             let range = [64u64, 512, 4096, 65536][iter % 4];
-            for v in c.iter_mut() {
+            for v in &mut c {
                 if rng.below(3) > 0 {
                     *v = (rng.below(2 * range) as i64 - range as i64).clamp(-32768, 32767) as i16;
                 }
@@ -220,8 +222,7 @@ fn loop_filters_match_scalar() {
             let b = match (horizontal, contiguous) {
                 (true, true) => a + 8,
                 (false, true) => a + 8 * stride,
-                (true, false) => 24 * stride + 20,
-                (false, false) => 24 * stride + 20,
+                (_, false) => 24 * stride + 20,
             };
             let before = want.clone();
             let mut got = want.clone();
@@ -235,7 +236,7 @@ fn loop_filters_match_scalar() {
                 simd(pg.add(a), pg.add(b), stride, lim);
             }
             assert_eq!(got, want, "{} {name} {lim:?}", d.name);
-            changed[iter % 6] += (want != before) as usize;
+            changed[iter % 6] += usize::from(want != before);
         }
         // The inputs exercise the filters: most calls change something.
         assert!(changed.iter().all(|&c| c > 1000), "{changed:?}");
@@ -307,12 +308,12 @@ fn fdct_is_accurate() {
                             let c = if k == 0 { 0.5 } else { 0.5f64.sqrt() };
                             c * (std::f64::consts::PI * (2 * n + 1) as f64 * k as f64 / 8.0).cos()
                         };
-                        s += x[y * 4 + xx] as f64 * b(u, y) * b(v, xx);
+                        s += f64::from(x[y * 4 + xx]) * b(u, y) * b(v, xx);
                     }
                 }
                 let want = 2.0 * s;
                 assert!(
-                    (got[u * 4 + v] as f64 - want).abs() <= 1.0,
+                    (f64::from(got[u * 4 + v]) - want).abs() <= 1.0,
                     "{x:?} ({u},{v}): {} vs {want}",
                     got[u * 4 + v]
                 );
@@ -361,7 +362,7 @@ fn quant_reciprocal_is_exact() {
     for step in 2..1024i32 {
         let q = QuantParams::new([step; 2], [0; 2]);
         for n in (0..65536u64).step_by(3).chain([65535]) {
-            let got = (n * q.recip[0] as u64) >> 32;
+            let got = (n * u64::from(q.recip[0])) >> 32;
             assert_eq!(got, n / step as u64, "{n} / {step}");
         }
     }
@@ -371,10 +372,12 @@ fn quant_reciprocal_is_exact() {
 /// `cargo test --release --lib kernel_timings -- --ignored --nocapture`.
 /// Nanoseconds per call, the fastest of several runs.
 #[test]
-#[ignore]
+#[ignore = "a benchmark: prints timings, checks nothing"]
 fn kernel_timings() {
     use std::hint::black_box;
     use std::time::Instant;
+
+    type Pick = fn(&Dsp) -> EdgeFn;
     let mut sets: Vec<&'static Dsp> = vec![&SCALAR];
     sets.extend(simd_sets());
     let mut rng = Rng(5);
@@ -401,7 +404,7 @@ fn kernel_timings() {
             for _ in 0..n {
                 f();
             }
-            best = best.min(t.elapsed().as_secs_f64() * 1e9 / n as f64);
+            best = best.min(t.elapsed().as_secs_f64() * 1e9 / f64::from(n));
         }
         best
     };
@@ -409,13 +412,20 @@ fn kernel_timings() {
     println!(
         "{:<28}{}",
         "kernel (ns/call)",
-        names.iter().map(|n| format!("{n:>10}")).collect::<String>()
+        names
+            .iter()
+            .map(|n| format!("{n:>10}"))
+            .collect::<Vec<_>>()
+            .concat()
     );
     let row = |label: &str, f: &mut dyn FnMut(&'static Dsp) -> f64| {
         let v: Vec<f64> = sets.iter().map(|d| f(d)).collect();
         println!(
             "{label:<28}{}",
-            v.iter().map(|x| format!("{x:>10.1}")).collect::<String>()
+            v.iter()
+                .map(|x| format!("{x:>10.1}"))
+                .collect::<Vec<_>>()
+                .concat()
         );
     };
     for (w, h, fx, fy, label) in [
@@ -438,7 +448,7 @@ fn kernel_timings() {
                     fx,
                     fy,
                     &SIXTAP_FILTERS,
-                )
+                );
             })
         });
     }
@@ -456,7 +466,7 @@ fn kernel_timings() {
                 3,
                 5,
                 &BILINEAR_FILTERS,
-            )
+            );
         })
     });
     row("idct4x4 + add", &mut |d| {
@@ -467,10 +477,9 @@ fn kernel_timings() {
                 black_box(&coeffs),
                 px.as_mut_ptr().add(stride * 8 + 8),
                 stride,
-            )
+            );
         })
     });
-    type Pick = fn(&Dsp) -> EdgeFn;
     let edges: [(&str, Pick, bool); 6] = [
         ("loop filter MB edge H", |d| d.lf_mb_h, true),
         ("loop filter MB edge V", |d| d.lf_mb_v, false),
@@ -488,7 +497,7 @@ fn kernel_timings() {
             time(&mut || unsafe {
                 // SAFETY: p3..q3 of all 16 segments lie inside `px`.
                 let p = px.as_mut_ptr();
-                f(black_box(p.add(a)), p.add(b), stride, lim)
+                f(black_box(p.add(a)), p.add(b), stride, lim);
             })
         });
     }

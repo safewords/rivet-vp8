@@ -12,12 +12,12 @@ fn picture(w: u32, h: u32, t: u32) -> Frame {
     let mut y = vec![0u8; (w * h) as usize];
     for r in 0..h {
         for c in 0..w {
-            let (x, yy) = ((c + 2 * t) as f64, (r + t) as f64);
+            let (x, yy) = (f64::from(c + 2 * t), f64::from(r + t));
             let mut v =
                 128.0 + 50.0 * (x / 7.0).sin() * (yy / 11.0).cos() + 20.0 * ((x + yy) / 3.0).sin();
             let (sx, sy) = (10 + 3 * t, 6 + 2 * t);
             if c >= sx && c < sx + 24 && r >= sy && r < sy + 20 {
-                v = 230.0 - (c - sx) as f64 * 3.0;
+                v = 230.0 - f64::from(c - sx) * 3.0;
             }
             y[(r * w + c) as usize] = v.clamp(0.0, 255.0) as u8;
         }
@@ -35,7 +35,7 @@ fn psnr(a: &[u8], b: &[u8]) -> f64 {
     let mse = a
         .iter()
         .zip(b)
-        .map(|(&x, &y)| (x as f64 - y as f64).powi(2))
+        .map(|(&x, &y)| (f64::from(x) - f64::from(y)).powi(2))
         .sum::<f64>()
         / a.len() as f64;
     if mse == 0.0 {
@@ -218,7 +218,7 @@ fn ivf_file_round_trip() {
     let mut recon = Vec::new();
     for t in 0..6 {
         let packet = enc.encode(&picture(w, h, t)).unwrap();
-        ivf.write_frame(t as u64, &packet).unwrap();
+        ivf.write_frame(u64::from(t), &packet).unwrap();
         recon.push(enc.reconstruction().unwrap());
     }
     let file = ivf.into_inner();
