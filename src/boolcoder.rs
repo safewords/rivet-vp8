@@ -56,7 +56,7 @@ impl<'a> BoolDecoder<'a> {
                 self.overrun += 1;
                 0
             };
-            self.value |= (byte as u64) << (48 - self.count);
+            self.value |= u64::from(byte) << (48 - self.count);
             self.count += 8;
         }
     }
@@ -67,8 +67,8 @@ impl<'a> BoolDecoder<'a> {
         if self.count < 8 {
             self.fill();
         }
-        let split = 1 + (((self.range - 1) * prob as u32) >> 8);
-        let big = (split as u64) << 56;
+        let split = 1 + (((self.range - 1) * u32::from(prob)) >> 8);
+        let big = u64::from(split) << 56;
         let bit = if self.value >= big {
             self.range -= split;
             self.value -= big;
@@ -95,7 +95,7 @@ impl<'a> BoolDecoder<'a> {
     pub(crate) fn literal(&mut self, n: u32) -> u32 {
         let mut v = 0;
         for _ in 0..n {
-            v = (v << 1) | self.flag() as u32;
+            v = (v << 1) | u32::from(self.flag());
         }
         v
     }
@@ -117,7 +117,7 @@ impl<'a> BoolDecoder<'a> {
     pub(crate) fn tree(&mut self, tree: &Tree, probs: &[u8], start: usize) -> u8 {
         let mut i = start;
         loop {
-            let next = tree[i + self.read(probs[i >> 1]) as usize];
+            let next = tree[i + usize::from(self.read(probs[i >> 1]))];
             if next <= 0 {
                 return (-next) as u8;
             }
@@ -132,7 +132,7 @@ impl<'a> BoolDecoder<'a> {
     pub(crate) fn overran(&self) -> bool {
         // Bits shifted out of the comparison byte so far; section 7.3's
         // decoder has then loaded 2 + shifts / 8 bytes.
-        let shifts = (self.pos + self.overrun) as i64 * 8 - (8 + self.count as i64);
+        let shifts = (self.pos + self.overrun) as i64 * 8 - (8 + i64::from(self.count));
         2 + shifts / 8 > self.data.len() as i64 + 2
     }
 }
@@ -176,7 +176,7 @@ impl BoolEncoder {
     /// Codes `bit`, whose probability of being 0 is `prob / 256`.
     #[inline]
     pub(crate) fn write(&mut self, prob: u8, bit: bool) {
-        let split = 1 + (((self.range - 1) * prob as u32) >> 8);
+        let split = 1 + (((self.range - 1) * u32::from(prob)) >> 8);
         if bit {
             self.bottom = self.bottom.wrapping_add(split);
             self.range -= split;
@@ -311,8 +311,12 @@ impl TreePaths {
 
 /// Cost in 1/256 bits of coding `bit` at `prob`, for the encoder's choices.
 pub(crate) fn cost(prob: u8, bit: bool) -> u32 {
-    let p = if bit { 256 - prob as u32 } else { prob as u32 };
-    COST_TABLE[p as usize] as u32
+    let p = if bit {
+        256 - u32::from(prob)
+    } else {
+        u32::from(prob)
+    };
+    u32::from(COST_TABLE[p as usize])
 }
 
 /// `-log2(p / 256) * 256` for p in 0..=256 (entry 0 unused).
@@ -355,7 +359,7 @@ mod tests {
             let byte = self.data.get(self.bitpos / 8).copied().unwrap_or(0);
             let b = (byte >> (7 - self.bitpos % 8)) & 1;
             self.bitpos += 1;
-            b as u32
+            u32::from(b)
         }
         fn new(data: &'a [u8]) -> Self {
             let mut d = BitDecoder {
@@ -370,7 +374,7 @@ mod tests {
             d
         }
         fn read(&mut self, prob: u8) -> bool {
-            let split = 1 + (((self.range - 1) * prob as u32) >> 8);
+            let split = 1 + (((self.range - 1) * u32::from(prob)) >> 8);
             let big = split << 8;
             let r = if self.value >= big {
                 self.range -= split;
@@ -404,7 +408,7 @@ mod tests {
                 .map(|_| {
                     let p = (lcg(&mut seed) % 255 + 1) as u8;
                     // Bias the bits towards the probability, as real data is.
-                    let bit = (lcg(&mut seed) % 256) >= p as u32;
+                    let bit = (lcg(&mut seed) % 256) >= u32::from(p);
                     (p, if trial % 3 == 0 { !bit } else { bit })
                 })
                 .collect();

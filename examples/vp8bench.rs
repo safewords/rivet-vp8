@@ -85,7 +85,7 @@ fn main() {
     let (packets, w, h) = if let Some(path) = ivf_in {
         let data = std::fs::read(&path).expect("read IVF");
         let mut r = IvfReader::new(&data[..]).expect("IVF header");
-        let (w, h) = (r.header().width as u32, r.header().height as u32);
+        let (w, h) = (u32::from(r.header().width), u32::from(r.header().height));
         let mut packets = Vec::new();
         while let Some(f) = r.next_frame().expect("IVF frame") {
             packets.push(f.data);
@@ -154,7 +154,7 @@ fn main() {
             if let Some(f) = dec.decode(p).unwrap() {
                 d = d
                     .wrapping_mul(31)
-                    .wrapping_add(f.data.iter().map(|&v| v as u64).sum());
+                    .wrapping_add(f.data.iter().map(|&v| u64::from(v)).sum());
             }
         }
         best = best.min(t.elapsed().as_secs_f64());
@@ -190,7 +190,7 @@ fn psnr_y(a: &[u8], b: &[u8]) -> f64 {
     let mse = a
         .iter()
         .zip(b)
-        .map(|(&x, &y)| (x as f64 - y as f64).powi(2))
+        .map(|(&x, &y)| (f64::from(x) - f64::from(y)).powi(2))
         .sum::<f64>()
         / a.len() as f64;
     if mse == 0.0 {
@@ -251,7 +251,7 @@ fn scale(src: &[u8], w: usize, h: usize, tw: usize, th: usize) -> Vec<u8> {
             let fx = ((x as f64 + 0.5) * w as f64 / tw as f64 - 0.5).clamp(0.0, (w - 1) as f64);
             let (x0, wx) = (fx as usize, fx.fract());
             let x1 = (x0 + 1).min(w - 1);
-            let p = |yy: usize, xx: usize| src[yy * w + xx] as f64;
+            let p = |yy: usize, xx: usize| f64::from(src[yy * w + xx]);
             let v = (p(y0, x0) * (1.0 - wx) + p(y0, x1) * wx) * (1.0 - wy)
                 + (p(y1, x0) * (1.0 - wx) + p(y1, x1) * wx) * wy;
             out[y * tw + x] = v.round() as u8;

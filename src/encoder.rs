@@ -9,7 +9,7 @@
 //! frame — so the encoder's references are the decoder's by construction.
 //!
 //! Decisions:
-//! - key frames: each macroblock tries the four 16x16 luma modes and B_PRED
+//! - key frames: each macroblock tries the four 16x16 luma modes and `B_PRED`
 //!   (every subblock trying all ten subblock modes), picking the lowest
 //!   rate-distortion cost; chroma takes the mode with the least prediction
 //!   error.
@@ -31,7 +31,13 @@ use crate::frame::Frame;
 use crate::pool::{Padded, PanicGuard};
 use crate::predict::{Edge, predict_block, predict_inter, predict_subblock};
 use crate::recon::{LS, MbWork, SharedFrame};
-use crate::tables::*;
+use crate::tables::{
+    AC_QLOOKUP, B_DC_PRED, B_PRED, BMODE_PROBS, BMODE_TREE, CAT_BASE, COEFF_BANDS, COEFF_TREE,
+    COEFF_UPDATE_PROBS, DC_PRED, DCT_CAT1, DCT_EOB, H_PRED, KF_BMODE_PROBS, KF_UV_MODE_PROBS,
+    KF_YMODE_PROBS, KF_YMODE_TREE, MODE_CONTEXTS, MV_REF_TREE, MV_UPDATE_PROBS, MVP_BITS,
+    MVP_COUNT, MVP_IS_SHORT, MVP_SHORT, MVP_SIGN, NEARESTMV, NEARMV, NEWMV, PCAT, SIXTAP_FILTERS,
+    SMALL_MV_TREE, SPLITMV, TM_PRED, UV_MODE_TREE, V_PRED, YMODE_TREE, ZEROMV, ZIGZAG,
+};
 use crate::transform::{add_residue, forward_dct, forward_wht, inverse_wht};
 use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::sync::{LazyLock, Mutex, OnceLock};
@@ -122,7 +128,7 @@ type Counts = [[[[[u32; 2]; 11]; 3]; 8]; 4];
 /// Where a token bool's probability comes from.
 #[derive(Clone, Copy)]
 enum Slot {
-    /// coeff_probs[type][band][ctx][node].
+    /// `coeff_probs[type][band][ctx][node]`.
     Tree(usize, usize, usize),
     /// A fixed probability (extra bits, sign).
     Fixed(u8),
@@ -130,6 +136,10 @@ enum Slot {
 
 impl Encoder {
     /// An encoder for frames of `cfg.width` x `cfg.height`.
+    ///
+    /// # Errors
+    /// [`Error::Config`](crate::Error::Config) if a setting is outside the
+    /// range VP8 or this encoder takes.
     pub fn new(cfg: Config) -> Result<Encoder> {
         if cfg.width == 0 || cfg.height == 0 || cfg.width > 16383 || cfg.height > 16383 {
             return Err(config(format!(
@@ -166,6 +176,7 @@ impl Encoder {
     }
 
     /// The settings.
+    #[must_use]
     pub fn config(&self) -> &Config {
         &self.cfg
     }
@@ -177,11 +188,17 @@ impl Encoder {
 
     /// The decoder's reconstruction of the last frame encoded — what a
     /// decoder will show for it.
+    #[must_use]
     pub fn reconstruction(&self) -> Option<Frame> {
         self.dec.last_frame()
     }
 
     /// Encodes one frame; returns the compressed frame.
+    ///
+    /// # Errors
+    /// [`Error::Config`](crate::Error::Config) if the frame is not of the
+    /// configured size, or if it codes to a partition larger than the format
+    /// can describe.
     pub fn encode(&mut self, frame: &Frame) -> Result<Vec<u8>> {
         if frame.width != self.cfg.width || frame.height != self.cfg.height {
             return Err(config(format!(
@@ -189,7 +206,7 @@ impl Encoder {
                 frame.width, frame.height, self.cfg.width, self.cfg.height
             )));
         }
-        let interval = self.cfg.keyframe_interval as u64;
+        let interval = u64::from(self.cfg.keyframe_interval);
         let key = self.frames == 0
             || self.force_key
             || (interval > 0 && self.frames.is_multiple_of(interval));
@@ -204,7 +221,7 @@ impl Encoder {
 
     fn encode_frame(&self, src: &FrameBuf, key: bool) -> Result<Vec<u8>> {
         let (mbw, mbh) = (self.mbw, self.mbh);
-        let q = self.cfg.quantizer as i32;
+        let q = i32::from(self.cfg.quantizer);
         let dq = Dequant::new(
             &QuantIndices {
                 y_ac: q,
@@ -212,7 +229,7 @@ impl Encoder {
             },
             q,
         );
-        let lambda = (dq.y[1] * dq.y[1]) as f64 / 32.0;
+        let lambda = f64::from(dq.y[1] * dq.y[1]) / 32.0;
         let probs = if key {
             Probs::default()
         } else {
@@ -281,7 +298,7 @@ impl Encoder {
                         let mut below = above;
                         mb_tokens(&code, &mut below, &mut left, &mut |t, slot, bit| {
                             if let Slot::Tree(b, c, n) = slot {
-                                mine[t][b][c][n][bit as usize] += 1;
+                                mine[t][b][c][n][usize::from(bit)] += 1;
                             }
                         });
                         code.ctx_below = below;
@@ -323,7 +340,7 @@ impl Encoder {
 /// The modes and vectors around macroblock (`x`, `y`), in the layout
 /// `find_near_mvs` takes (stride 3, the macroblock at 4): above-left (0),
 /// above (1), left (3). Outside the frame they are the default (intra,
-/// zero vectors, B_DC_PRED), as the decoder's border is.
+/// zero vectors, `B_DC_PRED`), as the decoder's border is.
 fn neighbours(slots: &[OnceLock<MbCode>], mbw: usize, x: usize, y: usize) -> [MbInfo; 6] {
     let get = |dx: isize, dy: isize| {
         let (xx, yy) = (x as isize + dx, y as isize + dy);
@@ -343,9 +360,10 @@ fn neighbours(slots: &[OnceLock<MbCode>], mbw: usize, x: usize, y: usize) -> [Mb
 fn wait(counter: &AtomicUsize, target: usize, poisoned: &AtomicBool) {
     let mut spins = 0u32;
     while counter.load(Ordering::Acquire) < target {
-        if poisoned.load(Ordering::Relaxed) {
-            panic!("another thread encoding this frame panicked");
-        }
+        assert!(
+            !poisoned.load(Ordering::Relaxed),
+            "another thread encoding this frame panicked"
+        );
         if spins < 200 {
             std::hint::spin_loop();
             spins += 1;
@@ -442,7 +460,7 @@ impl ModeCosts {
     /// [`mv_bits`]).
     #[inline]
     fn mv_bits(&self, d: Mv) -> u32 {
-        let (r, c) = (d.row as i32 + 1023, d.col as i32 + 1023);
+        let (r, c) = (i32::from(d.row) + 1023, i32::from(d.col) + 1023);
         if (0..2047).contains(&r) && (0..2047).contains(&c) {
             self.mv[0][r as usize] + self.mv[1][c as usize]
         } else {
@@ -466,7 +484,7 @@ struct MbCtx<'a> {
 
 impl MbCtx<'_> {
     /// Codes a macroblock with intra prediction: on key frames trying the
-    /// 16x16 modes and B_PRED, in inter frames the 16x16 modes. `w` holds
+    /// 16x16 modes and `B_PRED`, in inter frames the 16x16 modes. `w` holds
     /// the macroblock's edges and receives its reconstruction.
     fn code_intra_mb(
         &self,
@@ -476,6 +494,9 @@ impl MbCtx<'_> {
         nb: &[MbInfo; 6],
         key: bool,
     ) -> MbCode {
+        // (cost, mode, levels, reconstruction)
+        type Candidate = (f64, u8, [[i16; 16]; 25], [u8; 256]);
+
         let (x0, y0) = (mbx * 16, mby * 16);
         let s = block_of(&self.src.planes[0], x0, y0, 16);
         let lambda = self.lambda;
@@ -498,8 +519,6 @@ impl MbCtx<'_> {
                 self.costs.ymode[m as usize]
             }
         };
-        // (cost, mode, levels, reconstruction)
-        type Candidate = (f64, u8, [[i16; 16]; 25], [u8; 256]);
         let mut best16: Option<Candidate> = None;
         for mode in [DC_PRED, V_PRED, H_PRED, TM_PRED] {
             let mut pred = [0u8; 256];
@@ -507,7 +526,7 @@ impl MbCtx<'_> {
             let mut lv = [[0i16; 16]; 25];
             let (rec, rate) = code_luma_y2(&s, &pred, &self.quant, &mut lv);
             let j = sse(&s, 16, &rec, 16, 16, 16) as f64
-                + lambda * (rate + mode_cost(mode)) as f64 / 256.0;
+                + lambda * f64::from(rate + mode_cost(mode)) / 256.0;
             if best16.as_ref().is_none_or(|b| j < b.0) {
                 best16 = Some((j, mode, lv, rec));
             }
@@ -522,7 +541,7 @@ impl MbCtx<'_> {
             let left_modes = nb[3].bmodes;
             let mut bmodes = [B_DC_PRED; 16];
             let mut lvb = [[0i16; 16]; 25];
-            let mut jb = lambda * mode_cost(B_PRED) as f64 / 256.0;
+            let mut jb = lambda * f64::from(mode_cost(B_PRED)) / 256.0;
             for b in 0..16 {
                 let (bx, by) = (b & 3, b >> 2);
                 let sb: [u8; 16] =
@@ -533,7 +552,7 @@ impl MbCtx<'_> {
                 } else {
                     bmodes[b - 4]
                 };
-                let ctx_l = if b & 3 == 0 {
+                let ctx_l = if b.is_multiple_of(4) {
                     left_modes[b + 3]
                 } else {
                     bmodes[b - 1]
@@ -554,7 +573,7 @@ impl MbCtx<'_> {
                     let mut rec = pred;
                     add_residue(&deq, &mut rec, 0, 4);
                     let rate = block_rate(&lv, 0) + mcosts[m as usize];
-                    let j = sse(&sb, 4, &rec, 4, 4, 4) as f64 + lambda * rate as f64 / 256.0;
+                    let j = sse(&sb, 4, &rec, 4, 4, 4) as f64 + lambda * f64::from(rate) / 256.0;
                     if best.as_ref().is_none_or(|x| j < x.0) {
                         best = Some((j, m, lv, deq));
                     }
@@ -642,7 +661,7 @@ impl MbCtx<'_> {
         let (x0, y0) = (mbx * 16, mby * 16);
         let s = block_of(&self.src.planes[0], x0, y0, 16);
         let refy = reference.planes[0].as_ref();
-        let near = find_near_mvs(nb, 4, 3, LAST, &[false; 4]);
+        let near = find_near_mvs(nb, 4, 3, LAST, [false; 4]);
         let mode_probs: [u8; 4] = std::array::from_fn(|i| MODE_CONTEXTS[near.cnt[i] as usize][i]);
         let mode_cost: [u32; 10] = std::array::from_fn(|m| match m as u8 {
             NEARESTMV | NEARMV | ZEROMV | NEWMV | SPLITMV => {
@@ -669,8 +688,8 @@ impl MbCtx<'_> {
                 y0 as i32,
                 16,
                 16,
-                2 * mv.col as i32,
-                2 * mv.row as i32,
+                2 * i32::from(mv.col),
+                2 * i32::from(mv.row),
                 &SIXTAP_FILTERS,
             );
         };
@@ -678,10 +697,10 @@ impl MbCtx<'_> {
         // reference for a whole-sample vector inside it (the prediction is
         // then a copy), otherwise predicted.
         let sad_of = |mv: Mv| -> u32 {
-            if mv.row & 3 == 0 && mv.col & 3 == 0 {
+            if mv.row % 4 == 0 && mv.col % 4 == 0 {
                 let (ix, iy) = (
-                    x0 as i32 + (mv.col as i32 >> 2),
-                    y0 as i32 + (mv.row as i32 >> 2),
+                    x0 as i32 + (i32::from(mv.col) >> 2),
+                    y0 as i32 + (i32::from(mv.row) >> 2),
                 );
                 if ix >= 0
                     && iy >= 0
@@ -723,8 +742,8 @@ impl MbCtx<'_> {
                 && mv.row <= lim_hi.row
                 && mv.col >= lim.col
                 && mv.col <= lim_hi.col
-                && (mv.row as i32 - best.row as i32).abs() <= 1023
-                && (mv.col as i32 - best.col as i32).abs() <= 1023
+                && (i32::from(mv.row) - i32::from(best.row)).abs() <= 1023
+                && (i32::from(mv.col) - i32::from(best.col)).abs() <= 1023
         };
         let newmv_cost = mode_cost[NEWMV as usize];
         let mv_cost = |mv: Mv| {
@@ -734,8 +753,8 @@ impl MbCtx<'_> {
             }) + newmv_cost
         };
         let full_sad =
-            |mv: Mv| -> f64 { sad_of(mv) as f64 + lambda_sad * mv_cost(mv) as f64 / 256.0 };
-        let range = self.search_range as i32 * 4;
+            |mv: Mv| -> f64 { f64::from(sad_of(mv)) + lambda_sad * f64::from(mv_cost(mv)) / 256.0 };
+        let range = i32::from(self.search_range) * 4;
         let mut best_mv = Mv::ZERO;
         let mut best_j = f64::MAX;
         let try_mv = |mv: Mv, best_mv: &mut Mv, best_j: &mut f64| {
@@ -748,8 +767,8 @@ impl MbCtx<'_> {
             }
         };
         let round_px = |mv: Mv| Mv {
-            row: (mv.row as i32 & !3) as i16,
-            col: (mv.col as i32 & !3) as i16,
+            row: (i32::from(mv.row) & !3) as i16,
+            col: (i32::from(mv.col) & !3) as i16,
         };
         for c in [Mv::ZERO, round_px(best), round_px(nearest), round_px(nearv)] {
             try_mv(c, &mut best_mv, &mut best_j);
@@ -782,8 +801,8 @@ impl MbCtx<'_> {
                     (step, step),
                 ] {
                     let c = Mv {
-                        row: (centre.row as i32 + dy) as i16,
-                        col: (centre.col as i32 + dx) as i16,
+                        row: (i32::from(centre.row) + dy) as i16,
+                        col: (i32::from(centre.col) + dx) as i16,
                     };
                     try_mv(c, &mut best_mv, &mut best_j);
                 }
@@ -804,7 +823,7 @@ impl MbCtx<'_> {
         }
         let mut choice: Option<(f64, u8, Mv)> = None;
         for (mode, mv, bits) in cands {
-            let j = sad_of(mv) as f64 + lambda_sad * (bits + inter_flag) as f64 / 256.0;
+            let j = f64::from(sad_of(mv)) + lambda_sad * f64::from(bits + inter_flag) / 256.0;
             if choice.as_ref().is_none_or(|c| j < c.0) {
                 choice = Some((j, mode, mv));
             }
@@ -824,8 +843,8 @@ impl MbCtx<'_> {
         for m in [DC_PRED, V_PRED, H_PRED, TM_PRED] {
             let mut p = [0u8; 256];
             predict_block(&mut p, 0, 16, 16, m, &e);
-            let j = sad(&s, 16, &p, 16, 16, 16) as f64
-                + lambda_sad * (self.costs.ymode[m as usize] + 2 * inter_flag) as f64 / 256.0;
+            let j = f64::from(sad(&s, 16, &p, 16, 16, 16))
+                + lambda_sad * f64::from(self.costs.ymode[m as usize] + 2 * inter_flag) / 256.0;
             intra_j = intra_j.min(j);
         }
         if intra_j < j_inter {
@@ -902,11 +921,12 @@ impl Encoder {
         counts: &Counts,
     ) -> Result<Vec<u8>> {
         let (mbw, mbh) = (self.mbw, self.mbh);
-        let q = self.cfg.quantizer as u32;
-        let level = self
-            .cfg
-            .loop_filter_level
-            .unwrap_or_else(|| auto_filter_level(q as i32)) as u32;
+        let q = u32::from(self.cfg.quantizer);
+        let level = u32::from(
+            self.cfg
+                .loop_filter_level
+                .unwrap_or_else(|| auto_filter_level(q as i32)),
+        );
 
         let mut updates = Vec::new();
         for t in 0..4 {
@@ -919,14 +939,15 @@ impl Encoder {
                         let total = n0 + n1;
                         let mut new = old;
                         if total > 0 {
-                            let p = ((256 * n0 as u64 + total as u64 / 2) / total as u64)
-                                .clamp(1, 255) as u8;
-                            let old_cost = n0 as u64 * cost(old, false) as u64
-                                + n1 as u64 * cost(old, true) as u64
-                                + cost(up, false) as u64;
-                            let new_cost = n0 as u64 * cost(p, false) as u64
-                                + n1 as u64 * cost(p, true) as u64
-                                + cost(up, true) as u64
+                            let p = ((256 * u64::from(n0) + u64::from(total) / 2)
+                                / u64::from(total))
+                            .clamp(1, 255) as u8;
+                            let old_cost = u64::from(n0) * u64::from(cost(old, false))
+                                + u64::from(n1) * u64::from(cost(old, true))
+                                + u64::from(cost(up, false));
+                            let new_cost = u64::from(n0) * u64::from(cost(p, false))
+                                + u64::from(n1) * u64::from(cost(p, true))
+                                + u64::from(cost(up, true))
                                 + 8 * 256;
                             if new_cost < old_cost {
                                 new = p;
@@ -955,7 +976,7 @@ impl Encoder {
         h.flag(false); // no segmentation
         h.flag(false); // normal loop filter
         h.literal(6, level);
-        h.literal(3, self.cfg.sharpness as u32);
+        h.literal(3, u32::from(self.cfg.sharpness));
         h.flag(false); // no mode / reference filter deltas
         let np = self.cfg.token_partitions as usize;
         h.literal(2, np.trailing_zeros()); // token partitions
@@ -983,7 +1004,7 @@ impl Encoder {
                         let up = *u.next().expect("one flag per probability");
                         h.write(COEFF_UPDATE_PROBS[t][b][c][n], up);
                         if up {
-                            h.literal(8, probs.coeff[t][b][c][n] as u32);
+                            h.literal(8, u32::from(probs.coeff[t][b][c][n]));
                         }
                     }
                 }
@@ -991,10 +1012,10 @@ impl Encoder {
         }
         h.flag(no_skip_coeff);
         if no_skip_coeff {
-            h.literal(8, prob_skip as u32);
+            h.literal(8, u32::from(prob_skip));
         }
         if !key {
-            h.literal(8, prob_intra as u32);
+            h.literal(8, u32::from(prob_intra));
             h.literal(8, 255); // prob_last: always the last frame
             h.literal(8, 128); // prob_gf (unused)
             h.flag(false); // no luma mode probability update
@@ -1026,7 +1047,7 @@ impl Encoder {
                         } else {
                             info.bmodes[b - 4]
                         };
-                        let l = if b & 3 == 0 {
+                        let l = if b.is_multiple_of(4) {
                             left[b + 3]
                         } else {
                             info.bmodes[b - 1]
@@ -1106,7 +1127,7 @@ impl Encoder {
             return Err(config("first partition above 512 KiB: raise the quantiser"));
         }
         let mut out = Vec::with_capacity(10 + first.len() + 3 * np + tokens_len);
-        let tag = (!key as u32) | (1 << 4) | ((first.len() as u32) << 5);
+        let tag = u32::from(!key) | (1 << 4) | ((first.len() as u32) << 5);
         out.extend_from_slice(&tag.to_le_bytes()[..3]);
         if key {
             out.extend_from_slice(&[0x9d, 0x01, 0x2a]);
@@ -1131,7 +1152,7 @@ impl Encoder {
 /// A loop filter level for a quantiser index: stronger as quantisation
 /// coarsens.
 fn auto_filter_level(q: i32) -> u8 {
-    (AC_QLOOKUP[q.clamp(0, 127) as usize] as i32 / 4).clamp(0, 63) as u8
+    (i32::from(AC_QLOOKUP[q.clamp(0, 127) as usize]) / 4).clamp(0, 63) as u8
 }
 
 /// The input, padded to whole macroblocks by repeating its last row and
@@ -1207,7 +1228,7 @@ fn code_4x4(
     q: &QuantParams,
     first: usize,
 ) -> ([i16; 16], [i16; 16]) {
-    let res: [i16; 16] = std::array::from_fn(|i| src[i] as i16 - pred[i] as i16);
+    let res: [i16; 16] = std::array::from_fn(|i| i16::from(src[i]) - i16::from(pred[i]));
     quantise(&forward_dct(&res), q, first)
 }
 
@@ -1226,7 +1247,7 @@ fn code_luma_y2(
         let (bx, by) = (b & 3, b >> 2);
         let res: [i16; 16] = std::array::from_fn(|i| {
             let o = (4 * by + i / 4) * 16 + 4 * bx + i % 4;
-            src[o] as i16 - pred[o] as i16
+            i16::from(src[o]) - i16::from(pred[o])
         });
         coefs[b] = forward_dct(&res);
         dcs[b] = coefs[b][0];
@@ -1280,7 +1301,7 @@ fn block_rate(lv: &[i16; 16], first: usize) -> u32 {
     };
     let mut r = 256; // end of block
     for &z in &ZIGZAG[first..=last] {
-        let a = lv[z].unsigned_abs() as u32;
+        let a = u32::from(lv[z].unsigned_abs());
         r += if a == 0 {
             384
         } else {
@@ -1316,14 +1337,14 @@ fn mb_tokens(
     let (ytype, yfirst) = if has_y2 { (0, 1) } else { (3, 0) };
     if has_y2 {
         let nz = block_tokens(&lv[24], 1, 0, (a[8] + left[8]) as usize, emit);
-        a[8] = nz as u8;
-        left[8] = nz as u8;
+        a[8] = u8::from(nz);
+        left[8] = u8::from(nz);
     }
     for b in 0..16 {
         let (x, y) = (b & 3, b >> 2);
         let nz = block_tokens(&lv[b], ytype, yfirst, (a[x] + left[y]) as usize, emit);
-        a[x] = nz as u8;
-        left[y] = nz as u8;
+        a[x] = u8::from(nz);
+        left[y] = u8::from(nz);
     }
     for (base, off) in [(16, 4), (20, 6)] {
         for b in 0..4 {
@@ -1335,8 +1356,8 @@ fn mb_tokens(
                 (a[off + x] + left[off + y]) as usize,
                 emit,
             );
-            a[off + x] = nz as u8;
-            left[off + y] = nz as u8;
+            a[off + x] = u8::from(nz);
+            left[off + y] = u8::from(nz);
         }
     }
 }
@@ -1367,7 +1388,7 @@ fn block_tokens(
     let mut ctx = ctx;
     let mut start = 0;
     for i in first..=last {
-        let v = lv[ZIGZAG[i]] as i32;
+        let v = i32::from(lv[ZIGZAG[i]]);
         let a = v.abs();
         let band = COEFF_BANDS[i];
         if a == 0 {
@@ -1405,7 +1426,7 @@ fn write_mv(h: &mut BoolEncoder, p: &[[u8; MVP_COUNT]; 2], d: Mv) {
 }
 
 fn write_mv_component(h: &mut BoolEncoder, p: &[u8; MVP_COUNT], v: i16) {
-    let a = v.unsigned_abs() as u32;
+    let a = u32::from(v.unsigned_abs());
     debug_assert!(a <= 1023);
     if a < 8 {
         h.write(p[MVP_IS_SHORT], false);
@@ -1433,7 +1454,7 @@ fn mv_bits(p: &[[u8; MVP_COUNT]; 2], d: Mv) -> u32 {
 }
 
 fn mv_component_bits(p: &[u8; MVP_COUNT], v: i16) -> u32 {
-    let a = v.unsigned_abs() as u32;
+    let a = u32::from(v.unsigned_abs());
     let mut c = if a < 8 {
         cost(p[MVP_IS_SHORT], false) + TREES.small_mv.cost(&p[MVP_SHORT..MVP_SHORT + 7], a as u8)
     } else {
@@ -1456,6 +1477,7 @@ fn mv_component_bits(p: &[u8; MVP_COUNT], v: i16) -> u32 {
 mod tests {
     use super::*;
     use crate::boolcoder::BoolDecoder;
+    use crate::tables::DEFAULT_MV_PROBS;
 
     #[test]
     fn mv_components_round_trip() {

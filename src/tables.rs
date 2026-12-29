@@ -86,7 +86,7 @@ pub(crate) static BMODE_TREE: [i8; 18] = [
     -(B_HD_PRED as i8),
     -(B_HU_PRED as i8),
 ];
-/// Section 10: segment_id.
+/// Section 10: `segment_id`.
 pub(crate) static MB_SEGMENT_TREE: [i8; 6] = [2, 4, -0, -1, -2, -3];
 
 /// Section 11.2: fixed key-frame luma mode probabilities.
@@ -127,7 +127,7 @@ pub(crate) static COEFF_TREE: [i8; 22] = [
     -9,
     -10,
 ];
-/// Section 13.2: extra-bit probabilities of dct_cat1..dct_cat6 and the
+/// Section 13.2: extra-bit probabilities of `dct_cat1..dct_cat6` and the
 /// bases of their ranges.
 pub(crate) static PCAT: [&[u8]; 6] = [
     &[159],
@@ -272,7 +272,7 @@ mod tests {
             .filter(|&&t| t <= 0)
             .map(|&t| (-t) as u8)
             .collect();
-        v.sort();
+        v.sort_unstable();
         v
     }
 

@@ -78,8 +78,7 @@ fn comprehensive_vectors() {
         println!(
             "{name}: {ok}/{n} frames{}",
             bad.as_ref()
-                .map(|b| format!(", first mismatch at {b}"))
-                .unwrap_or_default()
+                .map_or_default(|b| format!(", first mismatch at {b}"))
         );
         if ok != n || bad.is_some() {
             failures.push(name);
@@ -120,8 +119,7 @@ fn downloaded_vectors() {
         if ok != n || bad.is_some() {
             println!(
                 "{name}: {ok}/{n} frames{}",
-                bad.map(|b| format!(", first mismatch at {b}"))
-                    .unwrap_or_default()
+                bad.map_or_default(|b| format!(", first mismatch at {b}"))
             );
             failures.push(name.to_string());
         }

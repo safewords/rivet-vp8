@@ -9,6 +9,10 @@
 //! `clamp((x + 64) >> 7, 0, 255)`.
 
 use super::{Dsp, EdgeLimits, QuantParams, scalar};
+#[allow(
+    clippy::wildcard_imports,
+    reason = "the intrinsics carry the instruction set's own names; a list would repeat every one the kernels use"
+)]
 use std::arch::aarch64::*;
 
 /// The NEON set.
@@ -232,7 +236,7 @@ unsafe fn store_h(a: *mut u8, b: *mut u8, stride: usize, s: &Seg, n: isize) {
                 a.wrapping_offset(off),
                 b.wrapping_offset(off),
                 rows[(k + 3) as usize],
-            )
+            );
         };
     }
 }
@@ -422,7 +426,9 @@ unsafe fn store_w(p: *mut u8, lo: uint8x8_t, hi: uint8x8_t, w: usize) {
         match w {
             16 => vst1q_u8(p, vcombine_u8(lo, hi)),
             8 => vst1_u8(p, lo),
-            _ => (p as *mut u32).write_unaligned(vget_lane_u32::<0>(vreinterpret_u32_u8(lo))),
+            _ => p
+                .cast::<u32>()
+                .write_unaligned(vget_lane_u32::<0>(vreinterpret_u32_u8(lo))),
         }
     }
 }
@@ -639,7 +645,8 @@ unsafe fn idct_add(coeffs: &[i16; 16], dst: *mut u8, stride: usize) {
             let px = vreinterpret_u8_u32(vdup_n_u32((p as *const u32).read_unaligned()));
             let sum = vaddq_s16(vreinterpretq_s16_u16(vmovl_u8(px)), vcombine_s16(v, v));
             let out = vqmovun_s16(sum);
-            (p as *mut u32).write_unaligned(vget_lane_u32::<0>(vreinterpret_u32_u8(out)));
+            p.cast::<u32>()
+                .write_unaligned(vget_lane_u32::<0>(vreinterpret_u32_u8(out)));
         }
     }
 }
@@ -660,7 +667,7 @@ unsafe fn load_w(p: *const u8, w: usize) -> uint8x16_t {
             16 => vld1q_u8(p),
             8 => vcombine_u8(vld1_u8(p), vdup_n_u8(0)),
             _ => vreinterpretq_u8_u32(vsetq_lane_u32::<0>(
-                (p as *const u32).read_unaligned(),
+                p.cast::<u32>().read_unaligned(),
                 vdupq_n_u32(0),
             )),
         }

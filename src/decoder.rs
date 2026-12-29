@@ -12,7 +12,16 @@ use crate::predict::{RefPlane, predict_inter};
 use crate::recon::{
     CHROMA0, CS, LS, LUMA0, MbWork, SharedFrame, filter_mb, filter_params, reconstruct_intra,
 };
-use crate::tables::*;
+use crate::tables::{
+    ABOVE4X4, AC_QLOOKUP, B_DC_PRED, B_HE_PRED, B_PRED, B_TM_PRED, B_VE_PRED, BILINEAR_FILTERS,
+    BMODE_PROBS, BMODE_TREE, CAT_BASE, COEFF_BANDS, COEFF_UPDATE_PROBS, DC_PRED, DC_QLOOKUP,
+    DEFAULT_COEFF_PROBS, DEFAULT_MV_PROBS, DEFAULT_UV_MODE_PROBS, DEFAULT_YMODE_PROBS, H_PRED,
+    KF_BMODE_PROBS, KF_UV_MODE_PROBS, KF_YMODE_PROBS, KF_YMODE_TREE, LEFT4X4, MB_SEGMENT_TREE,
+    MODE_CONTEXTS, MV_PARTITION_COUNT, MV_PARTITION_PROBS, MV_PARTITION_TREE, MV_PARTITIONS,
+    MV_REF_TREE, MV_UPDATE_PROBS, MVP_BITS, MVP_COUNT, MVP_IS_SHORT, MVP_SHORT, MVP_SIGN,
+    NEARESTMV, NEARMV, NEWMV, PCAT, SIXTAP_FILTERS, SMALL_MV_TREE, SPLITMV, SUB_MV_REF_PROBS,
+    SUB_MV_REF_TREE, TM_PRED, UV_MODE_TREE, V_PRED, YMODE_TREE, ZERO4X4, ZEROMV, ZIGZAG,
+};
 use crate::transform::inverse_wht;
 use std::sync::atomic::{AtomicBool, AtomicU16, AtomicUsize, Ordering};
 use std::sync::{Mutex, OnceLock};
@@ -76,7 +85,7 @@ pub(crate) struct LfDeltas {
     pub enabled: bool,
     /// Intra, last, golden, altref.
     pub refs: [i8; 4],
-    /// B_PRED, ZEROMV, other whole-macroblock inter modes, SPLITMV.
+    /// `B_PRED`, `ZEROMV`, other whole-macroblock inter modes, `SPLITMV`.
     pub modes: [i8; 4],
 }
 
@@ -86,17 +95,17 @@ impl LfDeltas {
         if !self.enabled {
             return level;
         }
-        let mut l = level + self.refs[ref_frame as usize] as i32;
+        let mut l = level + i32::from(self.refs[ref_frame as usize]);
         if ref_frame == INTRA {
             if mode == B_PRED {
-                l += self.modes[0] as i32;
+                l += i32::from(self.modes[0]);
             }
         } else if mode == ZEROMV {
-            l += self.modes[1] as i32;
+            l += i32::from(self.modes[1]);
         } else if mode == SPLITMV {
-            l += self.modes[3] as i32;
+            l += i32::from(self.modes[3]);
         } else {
-            l += self.modes[2] as i32;
+            l += i32::from(self.modes[2]);
         }
         l.clamp(0, 63)
     }
@@ -128,8 +137,8 @@ impl Dequant {
     /// doubled, Y2 AC scaled by 155/100 with a floor of 8, chroma DC capped
     /// at 132.
     pub(crate) fn new(q: &QuantIndices, base: i32) -> Dequant {
-        let dc = |d: i32| DC_QLOOKUP[(base + d).clamp(0, 127) as usize] as i32;
-        let ac = |d: i32| AC_QLOOKUP[(base + d).clamp(0, 127) as usize] as i32;
+        let dc = |d: i32| i32::from(DC_QLOOKUP[(base + d).clamp(0, 127) as usize]);
+        let ac = |d: i32| i32::from(AC_QLOOKUP[(base + d).clamp(0, 127) as usize]);
         Dequant {
             y: [dc(q.y_dc_delta), ac(0)],
             y2: [
@@ -143,6 +152,10 @@ impl Dequant {
 
 /// The frame header fields (section 19.2).
 #[derive(Clone, Debug, Default)]
+#[allow(
+    clippy::struct_excessive_bools,
+    reason = "each bool is a one-bit field of the frame header (section 19.2)"
+)]
 pub(crate) struct Header {
     pub key_frame: bool,
     pub version: u8,
@@ -290,7 +303,7 @@ pub struct Decoder {
     seg_map: Vec<u8>,
     /// Macroblock info with a one-macroblock border above and to the left
     /// (stride `mbw + 1`); the border stays at its default (intra, zero
-    /// vectors, B_DC_PRED).
+    /// vectors, `B_DC_PRED`).
     mbs: Vec<MbInfo>,
     have_key_frame: bool,
     /// The key frame's upscaling codes (section 9.1).
@@ -322,6 +335,7 @@ pub(crate) const MV_MARGIN: i32 = 16 * 4;
 
 impl Decoder {
     /// A decoder awaiting its first key frame.
+    #[must_use]
     pub fn new() -> Self {
         Decoder {
             probs: Probs::default(),
@@ -353,6 +367,7 @@ impl Decoder {
     /// wavefront; a frame's rows decode in parallel as far as its token
     /// partitions allow (row `r` reads partition `r` mod the count), and the
     /// loop filter runs alongside reconstruction even with one partition.
+    #[must_use]
     pub fn with_threads(threads: usize) -> Self {
         let mut d = Self::new();
         d.set_threads(threads);
@@ -372,6 +387,7 @@ impl Decoder {
     }
 
     /// The thread count frames are decoded with.
+    #[must_use]
     pub fn threads(&self) -> usize {
         self.pool.threads()
     }
@@ -393,6 +409,7 @@ impl Decoder {
     }
 
     /// The coded size of the stream (0x0 before the first key frame).
+    #[must_use]
     pub fn dimensions(&self) -> (u32, u32) {
         (self.width, self.height)
     }
@@ -401,12 +418,14 @@ impl Decoder {
     /// 0 none, 1 by 5/4, 2 by 5/3, 3 by 2 (RFC 6386 section 9.1). Decoding
     /// is unaffected — pictures come out at the coded size — and any
     /// resampler may apply it for display.
+    #[must_use]
     pub fn scaling(&self) -> (u8, u8) {
         self.scaling
     }
 
     /// The last frame decoded (shown or not), cropped to the coded size,
     /// or `None` before the first key frame.
+    #[must_use]
     pub fn last_frame(&self) -> Option<Frame> {
         self.have_key_frame
             .then(|| self.bufs[self.last].to_frame(self.width, self.height))
@@ -415,6 +434,12 @@ impl Decoder {
     /// Decodes one compressed frame. Returns the picture if the frame is
     /// meant to be shown (`show_frame`), `None` if it only updates the
     /// reference buffers (an altref, say).
+    ///
+    /// # Errors
+    /// [`Error::Bitstream`](crate::Error::Bitstream) if the frame is damaged or
+    /// cut short, or is an inter frame before the first key frame;
+    /// [`Error::Unsupported`](crate::Error::Unsupported) if it uses a value RFC
+    /// 6386 reserves (a version above 3, colour space 1).
     pub fn decode(&mut self, data: &[u8]) -> Result<Option<Frame>> {
         let (hdr, cur) = self.decode_frame(data)?;
         Ok(hdr
@@ -432,7 +457,7 @@ impl Decoder {
                 data.len()
             )));
         }
-        let tag = data[0] as u32 | (data[1] as u32) << 8 | (data[2] as u32) << 16;
+        let tag = u32::from(data[0]) | u32::from(data[1]) << 8 | u32::from(data[2]) << 16;
         hdr.key_frame = tag & 1 == 0;
         hdr.version = ((tag >> 1) & 7) as u8;
         hdr.show_frame = (tag >> 4) & 1 == 1;
@@ -451,8 +476,8 @@ impl Decoder {
             if data[3..6] != [0x9d, 0x01, 0x2a] {
                 return Err(bitstream("key frame start code is not 9d 01 2a"));
             }
-            let w = data[6] as u32 | (data[7] as u32) << 8;
-            let h = data[8] as u32 | (data[9] as u32) << 8;
+            let w = u32::from(data[6]) | u32::from(data[7]) << 8;
+            let h = u32::from(data[8]) | u32::from(data[9]) << 8;
             hdr.width = w & 0x3fff;
             hdr.height = h & 0x3fff;
             hdr.horiz_scale = (w >> 14) as u8;
@@ -619,15 +644,15 @@ impl Decoder {
                 // Section 19.2: 1 means absolute values, 0 deltas. (Section
                 // 9.3 states the opposite; the test vectors follow 19.2.)
                 self.seg.absolute = bd.flag();
-                for q in self.seg.quant.iter_mut() {
+                for q in &mut self.seg.quant {
                     *q = bd.optional_signed(7) as i8;
                 }
-                for l in self.seg.lf.iter_mut() {
+                for l in &mut self.seg.lf {
                     *l = bd.optional_signed(6) as i8;
                 }
             }
             if self.seg.update_map {
-                for p in self.seg.tree_probs.iter_mut() {
+                for p in &mut self.seg.tree_probs {
                     *p = if bd.flag() { bd.literal(8) as u8 } else { 255 };
                 }
             }
@@ -705,12 +730,12 @@ impl Decoder {
             hdr.prob_last = bd.literal(8) as u8;
             hdr.prob_golden = bd.literal(8) as u8;
             if bd.flag() {
-                for p in self.probs.ymode.iter_mut() {
+                for p in &mut self.probs.ymode {
                     *p = bd.literal(8) as u8;
                 }
             }
             if bd.flag() {
-                for p in self.probs.uvmode.iter_mut() {
+                for p in &mut self.probs.uvmode {
                     *p = bd.literal(8) as u8;
                 }
             }
@@ -744,20 +769,20 @@ impl Decoder {
         }
         // Dequantisation and loop filter level by segment (sections 9.3, 9.6).
         let mut dq = [Dequant::default(); 4];
-        let mut seg_level = [hdr.filter_level as i32; 4];
+        let mut seg_level = [i32::from(hdr.filter_level); 4];
         for s in 0..4 {
             let mut q = hdr.quant.y_ac;
             if self.seg.enabled {
                 q = if self.seg.absolute {
-                    self.seg.quant[s] as i32
+                    i32::from(self.seg.quant[s])
                 } else {
-                    q + self.seg.quant[s] as i32
+                    q + i32::from(self.seg.quant[s])
                 };
                 let l = seg_level[s];
                 seg_level[s] = if self.seg.absolute {
-                    self.seg.lf[s] as i32
+                    i32::from(self.seg.lf[s])
                 } else {
-                    l + self.seg.lf[s] as i32
+                    l + i32::from(self.seg.lf[s])
                 }
                 .clamp(0, 63);
             }
@@ -911,7 +936,7 @@ impl ModeReader<'_> {
                     } else {
                         info.bmodes[b - 4]
                     };
-                    let l = if b & 3 == 0 {
+                    let l = if b.is_multiple_of(4) {
                         left[b + 3]
                     } else {
                         info.bmodes[b - 1]
@@ -948,7 +973,7 @@ impl ModeReader<'_> {
         } else {
             ALTREF
         };
-        let near = find_near_mvs(self.mbs, idx, stride, info.ref_frame, &self.sign_bias);
+        let near = find_near_mvs(self.mbs, idx, stride, info.ref_frame, self.sign_bias);
         let probs: [u8; 4] = std::array::from_fn(|i| MODE_CONTEXTS[near.cnt[i] as usize][i]);
         info.ymode = bd.tree(&MV_REF_TREE, &probs, 0);
         let (mbw, mbh) = (self.mbw, self.mbh);
@@ -1019,6 +1044,10 @@ impl Mv {
 
 /// Section 16.4's `vp8_mvCont`: the subblock mode context from the vectors
 /// to the left and above.
+#[allow(
+    clippy::bool_to_int_with_if,
+    reason = "each branch names its context number, 4 down to 0"
+)]
 pub(crate) fn split_context(left: Mv, above: Mv) -> usize {
     if left == above {
         if above.is_zero() { 4 } else { 3 }
@@ -1057,7 +1086,7 @@ pub(crate) fn find_near_mvs(
     idx: usize,
     stride: usize,
     ref_frame: u8,
-    sign_bias: &[bool; 4],
+    sign_bias: [bool; 4],
 ) -> NearMvs {
     let neighbours = [
         (&mbs[idx - stride], 2u8),
@@ -1123,8 +1152,8 @@ pub(crate) fn clamp_mv(mv: Mv, mbx: usize, mby: usize, mbw: usize, mbh: usize) -
     let to_top = -((mby * 64) as i32) - MV_MARGIN;
     let to_bottom = ((mbh - 1 - mby) * 64) as i32 + MV_MARGIN;
     Mv {
-        row: (mv.row as i32).clamp(to_top, to_bottom) as i16,
-        col: (mv.col as i32).clamp(to_left, to_right) as i16,
+        row: i32::from(mv.row).clamp(to_top, to_bottom) as i16,
+        col: i32::from(mv.col).clamp(to_left, to_right) as i16,
     }
 }
 
@@ -1133,10 +1162,10 @@ pub(crate) fn read_mv_component(bd: &mut BoolDecoder, p: &[u8; MVP_COUNT]) -> i1
     let a = if bd.read(p[MVP_IS_SHORT]) {
         let mut a = 0i32;
         for i in 0..3 {
-            a += (bd.read(p[MVP_BITS + i]) as i32) << i;
+            a += i32::from(bd.read(p[MVP_BITS + i])) << i;
         }
         for i in (4..10).rev() {
-            a += (bd.read(p[MVP_BITS + i]) as i32) << i;
+            a += i32::from(bd.read(p[MVP_BITS + i])) << i;
         }
         // Bit 3 is implicit when no higher bit is set (a long value is >= 8).
         if a & 0xfff0 == 0 || bd.read(p[MVP_BITS + 3]) {
@@ -1144,7 +1173,7 @@ pub(crate) fn read_mv_component(bd: &mut BoolDecoder, p: &[u8; MVP_COUNT]) -> i1
         }
         a
     } else {
-        bd.tree(&SMALL_MV_TREE, &p[MVP_SHORT..MVP_SHORT + 7], 0) as i32
+        i32::from(bd.tree(&SMALL_MV_TREE, &p[MVP_SHORT..MVP_SHORT + 7], 0))
     };
     if a != 0 && bd.read(p[MVP_SIGN]) {
         -a as i16
@@ -1177,8 +1206,8 @@ fn read_residual(
     if has_y2 {
         let ctx = (above[8] + left[8]) as usize;
         let (nz, any) = read_block(bd, &probs[1], 0, ctx, &mut c.blocks[24], dq.y2);
-        above[8] = nz as u8;
-        left[8] = nz as u8;
+        above[8] = u8::from(nz);
+        left[8] = u8::from(nz);
         c.nonzero[24] = any;
         coded |= any;
     }
@@ -1186,8 +1215,8 @@ fn read_residual(
         let (x, y) = (b & 3, b >> 2);
         let ctx = (above[x] + left[y]) as usize;
         let (nz, any) = read_block(bd, &probs[ytype], yfirst, ctx, &mut c.blocks[b], dq.y);
-        above[x] = nz as u8;
-        left[y] = nz as u8;
+        above[x] = u8::from(nz);
+        left[y] = u8::from(nz);
         c.nonzero[b] = any;
         coded |= any;
     }
@@ -1196,8 +1225,8 @@ fn read_residual(
             let (x, y) = (b & 1, b >> 1);
             let ctx = (above[ctxoff + x] + left[ctxoff + y]) as usize;
             let (nz, any) = read_block(bd, &probs[2], 0, ctx, &mut c.blocks[base + b], dq.uv);
-            above[ctxoff + x] = nz as u8;
-            left[ctxoff + y] = nz as u8;
+            above[ctxoff + x] = u8::from(nz);
+            left[ctxoff + y] = u8::from(nz);
             c.nonzero[base + b] = any;
             coded |= any;
         }
@@ -1252,22 +1281,22 @@ fn read_block(
             }
         } else {
             let cat = if !bd.read(p[6]) {
-                bd.read(p[7]) as usize
+                usize::from(bd.read(p[7]))
             } else if !bd.read(p[8]) {
-                2 + bd.read(p[9]) as usize
+                2 + usize::from(bd.read(p[9]))
             } else {
-                4 + bd.read(p[10]) as usize
+                4 + usize::from(bd.read(p[10]))
             };
             let mut extra = 0;
             for &p in PCAT[cat] {
-                extra = (extra << 1) | bd.read(p) as i32;
+                extra = (extra << 1) | i32::from(bd.read(p));
             }
             CAT_BASE[cat] + extra
         };
         ctx = if v == 1 { 1 } else { 2 };
         let v = if bd.flag() { -v } else { v };
         // Section 14.1: products are stored as 16-bit signed integers.
-        out[ZIGZAG[i]] = (v * dq[(i > 0) as usize]) as i16;
+        out[ZIGZAG[i]] = (v * dq[usize::from(i > 0)]) as i16;
         nonzero = true;
         after_zero = false;
         i += 1;
@@ -1297,7 +1326,7 @@ pub(crate) fn chroma_mvs(info: &MbInfo, full_pixel: bool) -> [(i32, i32); 4] {
             };
             if full_pixel { v & !7 } else { v }
         };
-        (avg(|m| m.col as i32), avg(|m| m.row as i32))
+        (avg(|m| i32::from(m.col)), avg(|m| i32::from(m.row)))
     })
 }
 
@@ -1331,8 +1360,8 @@ pub(crate) fn reconstruct_inter(
                 y as i32,
                 4,
                 4,
-                2 * mv.col as i32,
-                2 * mv.row as i32,
+                2 * i32::from(mv.col),
+                2 * i32::from(mv.row),
                 filters,
             );
         }
@@ -1347,8 +1376,8 @@ pub(crate) fn reconstruct_inter(
             y0 as i32,
             16,
             16,
-            2 * mv.col as i32,
-            2 * mv.row as i32,
+            2 * i32::from(mv.col),
+            2 * i32::from(mv.row),
             filters,
         );
     }
@@ -1395,7 +1424,7 @@ struct FrameCtx<'a> {
 fn pack_nz(nz: &[u8; 9]) -> u16 {
     nz.iter()
         .enumerate()
-        .fold(0, |a, (i, &v)| a | ((v as u16 & 1) << i))
+        .fold(0, |a, (i, &v)| a | ((u16::from(v) & 1) << i))
 }
 
 fn unpack_nz(v: u16) -> [u8; 9] {
@@ -1535,9 +1564,10 @@ impl<'a, 'd> Schedule<'a, 'd> {
             if let Some(r) = self.rows[y].get() {
                 return r;
             }
-            if self.poisoned.load(Ordering::Relaxed) {
-                panic!("another thread decoding this frame panicked");
-            }
+            assert!(
+                !self.poisoned.load(Ordering::Relaxed),
+                "another thread decoding this frame panicked"
+            );
             if spins < 200 {
                 std::hint::spin_loop();
                 spins += 1;
@@ -1662,6 +1692,7 @@ impl<'a, 'd> Schedule<'a, 'd> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::tables::{COEFF_TREE, DCT_CAT1, DCT_EOB};
 
     fn inter(ref_frame: u8, row: i16, col: i16) -> MbInfo {
         let mv = Mv { row, col };
@@ -1688,7 +1719,7 @@ mod tests {
         mbs[5] = above;
         mbs[7] = left;
         mbs[4] = above_left;
-        find_near_mvs(&mbs, 8, 3, ref_frame, &bias)
+        find_near_mvs(&mbs, 8, 3, ref_frame, bias)
     }
 
     #[test]
@@ -1822,18 +1853,18 @@ mod tests {
                     continue;
                 }
                 let v = if token < DCT_CAT1 {
-                    token as i32
+                    i32::from(token)
                 } else {
                     let cat = (token - DCT_CAT1) as usize;
                     let mut extra = 0;
                     for &p in PCAT[cat] {
-                        extra = (extra << 1) | b.read(p) as i32;
+                        extra = (extra << 1) | i32::from(b.read(p));
                     }
                     CAT_BASE[cat] + extra
                 };
                 c = if v == 1 { 1 } else { 2 };
                 let v = if b.flag() { -v } else { v };
-                out_b[ZIGZAG[i]] = (v * [3, 5][(i > 0) as usize]) as i16;
+                out_b[ZIGZAG[i]] = (v * [3, 5][usize::from(i > 0)]) as i16;
                 nz = true;
                 start = 0;
                 i += 1;
@@ -1882,7 +1913,7 @@ mod tests {
     /// Prints the headers of an IVF file's frames: `VP8_DUMP=path cargo
     /// test dump_headers -- --ignored --nocapture`.
     #[test]
-    #[ignore]
+    #[ignore = "prints headers for a person to read; needs VP8_DUMP"]
     fn dump_headers() {
         let path = std::env::var("VP8_DUMP").expect("VP8_DUMP names an IVF file");
         let data = std::fs::read(path).unwrap();

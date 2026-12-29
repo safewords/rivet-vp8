@@ -18,13 +18,17 @@ pub(crate) struct Params {
 impl Params {
     /// The thresholds for `level` (1..=63) at `sharpness` (0..=7).
     pub(crate) fn new(level: u8, sharpness: u8, key_frame: bool) -> Params {
-        let level = level as i32;
+        let level = i32::from(level);
         let mut interior = level;
         if sharpness > 0 {
             interior >>= if sharpness > 4 { 2 } else { 1 };
-            interior = interior.min(9 - sharpness as i32);
+            interior = interior.min(9 - i32::from(sharpness));
         }
         interior = interior.max(1);
+        #[allow(
+            clippy::match_same_arms,
+            reason = "the key frame thresholds, then the inter frame ones, each from the highest level down"
+        )]
         let hev = match (key_frame, level) {
             (true, 40..) => 2,
             (true, 15..) => 1,

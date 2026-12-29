@@ -19,10 +19,10 @@ pub(crate) fn inverse_wht(input: &[i16; 16]) -> [i16; 16] {
     let mut tmp = [0i16; 16];
     for i in 0..4 {
         let (i0, i4, i8, i12) = (
-            input[i] as i32,
-            input[4 + i] as i32,
-            input[8 + i] as i32,
-            input[12 + i] as i32,
+            i32::from(input[i]),
+            i32::from(input[4 + i]),
+            i32::from(input[8 + i]),
+            i32::from(input[12 + i]),
         );
         let a1 = i0 + i12;
         let b1 = i4 + i8;
@@ -36,10 +36,10 @@ pub(crate) fn inverse_wht(input: &[i16; 16]) -> [i16; 16] {
     let mut out = [0i16; 16];
     for r in 0..4 {
         let row = &tmp[r * 4..r * 4 + 4];
-        let a1 = row[0] as i32 + row[3] as i32;
-        let b1 = row[1] as i32 + row[2] as i32;
-        let c1 = row[1] as i32 - row[2] as i32;
-        let d1 = row[0] as i32 - row[3] as i32;
+        let a1 = i32::from(row[0]) + i32::from(row[3]);
+        let b1 = i32::from(row[1]) + i32::from(row[2]);
+        let c1 = i32::from(row[1]) - i32::from(row[2]);
+        let d1 = i32::from(row[0]) - i32::from(row[3]);
         out[r * 4] = ((a1 + b1 + 3) >> 3) as i16;
         out[r * 4 + 1] = ((c1 + d1 + 3) >> 3) as i16;
         out[r * 4 + 2] = ((a1 - b1 + 3) >> 3) as i16;
@@ -56,13 +56,13 @@ pub(crate) fn add_residue(coeffs: &[i16; 16], dst: &mut [u8], off: usize, stride
     // A block with only a DC coefficient inverts to a constant (the general
     // transform gives (dc + 4) >> 3 everywhere), the common case.
     if coeffs[1..].iter().all(|&c| c == 0) {
-        let dc = (coeffs[0] as i32 + 4) >> 3;
+        let dc = (i32::from(coeffs[0]) + 4) >> 3;
         if dc == 0 {
             return;
         }
         for r in 0..4 {
             for p in &mut dst[off + r * stride..off + r * stride + 4] {
-                *p = (*p as i32 + dc).clamp(0, 255) as u8;
+                *p = (i32::from(*p) + dc).clamp(0, 255) as u8;
             }
         }
         return;
@@ -88,14 +88,19 @@ pub(crate) fn forward_wht(input: &[i16; 16]) -> [i16; 16] {
     let mut tmp = [0i32; 16];
     for r in 0..4 {
         for c in 0..4 {
-            tmp[r * 4 + c] = (0..4).map(|k| h[k][c] * input[r * 4 + k] as i32).sum();
+            tmp[r * 4 + c] = (0..4).map(|k| h[k][c] * i32::from(input[r * 4 + k])).sum();
         }
     }
     let mut out = [0i16; 16];
     for r in 0..4 {
         for c in 0..4 {
             let s: i32 = (0..4).map(|k| h[k][r] * tmp[k * 4 + c]).sum();
-            out[r * 4 + c] = ((s + if s >= 0 { 1 } else { -1 }) / 2) as i16;
+            #[allow(
+                clippy::manual_midpoint,
+                reason = "a halving that rounds away from zero, not the middle of two values"
+            )]
+            let half = (s + if s >= 0 { 1 } else { -1 }) / 2;
+            out[r * 4 + c] = half as i16;
         }
     }
     out
@@ -126,7 +131,7 @@ mod tests {
         let mut seed = 12345u64;
         for _ in 0..2000 {
             let mut coeffs = [0i16; 16];
-            for c in coeffs.iter_mut() {
+            for c in &mut coeffs {
                 seed = seed.wrapping_mul(6364136223846793005).wrapping_add(1);
                 *c = ((seed >> 40) % 801) as i16 - 400;
             }
@@ -136,12 +141,12 @@ mod tests {
                     let mut s = 0.0;
                     for u in 0..4 {
                         for v in 0..4 {
-                            s += coeffs[u * 4 + v] as f64 * basis[u][y] * basis[v][x];
+                            s += f64::from(coeffs[u * 4 + v]) * basis[u][y] * basis[v][x];
                         }
                     }
                     let want = s / 2.0;
                     assert!(
-                        (got[y * 4 + x] as f64 - want).abs() <= 1.5,
+                        (f64::from(got[y * 4 + x]) - want).abs() <= 1.5,
                         "{coeffs:?} at {y},{x}: {} vs {want}",
                         got[y * 4 + x]
                     );
@@ -157,7 +162,8 @@ mod tests {
             c[0] = dc;
             let out = inverse_dct(&c);
             assert!(
-                out.iter().all(|&v| v as i32 == (dc as i32 + 4) >> 3),
+                out.iter()
+                    .all(|&v| i32::from(v) == (i32::from(dc) + 4) >> 3),
                 "{dc}: {out:?}"
             );
         }
@@ -168,7 +174,7 @@ mod tests {
         let mut seed = 5u64;
         for _ in 0..500 {
             let mut dcs = [0i16; 16];
-            for c in dcs.iter_mut() {
+            for c in &mut dcs {
                 seed = seed.wrapping_mul(6364136223846793005).wrapping_add(1);
                 *c = ((seed >> 40) % 2001) as i16 - 1000;
             }
@@ -188,7 +194,7 @@ mod tests {
             assert!(
                 inverse_wht(&c)
                     .iter()
-                    .all(|&v| v as i32 == (dc as i32 + 3) >> 3)
+                    .all(|&v| i32::from(v) == (i32::from(dc) + 3) >> 3)
             );
         }
     }
@@ -198,7 +204,7 @@ mod tests {
         let mut seed = 77u64;
         for _ in 0..500 {
             let mut px = [0i16; 16];
-            for c in px.iter_mut() {
+            for c in &mut px {
                 seed = seed.wrapping_mul(6364136223846793005).wrapping_add(1);
                 *c = ((seed >> 40) % 511) as i16 - 255;
             }

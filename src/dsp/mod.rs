@@ -217,6 +217,7 @@ pub(crate) fn best() -> &'static Dsp {
 }
 
 /// The name of the kernel set in use ("scalar", "sse4.1", "avx2", "neon").
+#[must_use]
 pub fn simd_level() -> &'static str {
     dsp().name
 }
