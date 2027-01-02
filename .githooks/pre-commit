@@ -1,0 +1,58 @@
+#!/usr/bin/env bash
+# Pre-commit gate of the rivet repositories: runs every command listed in
+# `.githooks/checks` (formatting, clippy with its pedantic lints, the tests)
+# and refuses the commit at the first that fails. It changes nothing in the
+# tree. The same file in every rivet repository; what differs is `checks`,
+# which follows what the repository's CI lints and tests.
+#
+# Git runs it only once `git config core.hooksPath .githooks` has been said in
+# the clone. A commit that stages nothing a check could judge (documentation,
+# say) passes at once. `git commit --no-verify` skips it.
+set -euo pipefail
+
+if [[ -t 1 ]]; then
+	BOLD=$'\e[1m'; RED=$'\e[31m'; GREEN=$'\e[32m'; BLUE=$'\e[34m'; RESET=$'\e[0m'
+else
+	BOLD=""; RED=""; GREEN=""; BLUE=""; RESET=""
+fi
+step() { echo; echo "${BOLD}${BLUE}==> $*${RESET}"; }
+ok()   { echo "${GREEN}✓${RESET} $*"; }
+die()  { echo "${RED}✗${RESET} $*" >&2; exit 1; }
+
+cd "$(git rev-parse --show-toplevel)"
+staged="$(git diff --cached --name-only --diff-filter=ACMRD -- '*.rs' '*Cargo.toml' '*Cargo.lock' \
+	'*rustfmt.toml' '*clippy.toml' '*rust-toolchain*' '.cargo' '.githooks' '*tests/*' 'crates')"
+[[ -n "$staged" ]] || exit 0
+
+# Git sets these for a hook; a cargo that fetches a git dependency, or a test
+# that runs git, would otherwise act on this repository.
+while IFS= read -r v; do unset "$v"; done < <(git rev-parse --local-env-vars)
+
+# rustup's cargo before another on PATH (Homebrew's knows no toolchains), and
+# of the released toolchains installed the newest: CI lints with the newest
+# Rust there is, whose clippy may say what an older one does not.
+[[ -x "${HOME}/.cargo/bin/cargo" ]] && PATH="${HOME}/.cargo/bin:${PATH}"
+command -v cargo >/dev/null 2>&1 || die "cargo is not installed"
+if [[ -z "${RUSTUP_TOOLCHAIN:-}" && ! -f rust-toolchain.toml && ! -f rust-toolchain ]] && command -v rustup >/dev/null 2>&1; then
+	best=""; best_version=0
+	while IFS= read -r t; do
+		dir="$(rustc "+$t" --print sysroot 2>/dev/null)" || continue
+		[[ -x "$dir/bin/cargo-clippy" && -x "$dir/bin/rustfmt" ]] || continue
+		version="$(rustc "+$t" --version | awk '{print $2}')"
+		if [[ "$(printf '%s\n%s\n' "$best_version" "$version" | sort -V | tail -n 1)" == "$version" ]]; then
+			best="$t"; best_version="$version"
+		fi
+	done < <(rustup toolchain list | awk '{print $1}' | grep -E '^(stable|[0-9]+\.[0-9]+)')
+	[[ -z "$best" ]] || export RUSTUP_TOOLCHAIN="$best"
+fi
+if [[ -z "${RUSTC_WRAPPER:-}" ]] && command -v sccache >/dev/null 2>&1; then
+	export RUSTC_WRAPPER=sccache
+fi
+echo "$(rustc --version)"
+
+while IFS= read -r check <&3; do
+	[[ -n "$check" && "$check" != \#* ]] || continue
+	step "$check"
+	bash -c "$check" </dev/null || die "refused: $check (git commit --no-verify skips this)"
+	ok "$check"
+done 3< .githooks/checks
