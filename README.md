@@ -199,6 +199,20 @@ The first run checks the NEON kernels bit for bit against the scalar ones;
 the second runs everything on the scalar kernels. The test vectors can be
 run the same way, as the `vectors` job in `.github/workflows/ci.yml` does.
 
+## Committing
+
+Formatting, clippy (with its pedantic lints) and the tests are checked before
+a commit, so that what is pushed has passed them. Turn the hook on once in
+each clone:
+
+```sh
+git config core.hooksPath .githooks
+```
+
+It runs the commands in [`.githooks/checks`](.githooks/checks) when a commit
+stages something they could judge, and refuses the commit at the first that
+fails.
+
 ## Provenance and licensing
 
 Written from RFC 6386 (sections 1-19); **no VP8 implementation's source was
